@@ -1,0 +1,2 @@
+# Database schema — pending design
+Candidate domains: identities/roles/scopes, products/SKUs, warehouse and vendor inventory/batches, carts, orders/order lines, reservations, procurement, packing, rider assignments, payments/refunds/settlements, invoices, audit and support. Define keys, constraints, indexes, transaction boundaries, state machines and retention before implementation. No schema approved.

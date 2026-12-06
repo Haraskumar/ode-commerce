@@ -1,0 +1,3 @@
+# Threat model — design pending
+Status: not reviewed or tested. Before auth/payment/inventory design is approved, document assets, data flows, trust boundaries, actors, threats, mitigations, test IDs and residual risk.
+Initial threats to analyze: cross-customer/rider/vendor object access; privilege escalation; PII via exports/logs; OTP abuse; token theft; manipulated prices; overselling; duplicate/reordered payment events; refund abuse; COD discrepancies; malicious uploads; dependency compromise; leaked secrets; data loss. Record owners and verification evidence. See SECURITY.md and OWASP ASVS (https://owasp.org/projects/ASVS/).

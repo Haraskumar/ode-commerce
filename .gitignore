@@ -1,0 +1,31 @@
+# Secrets and local state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+credentials/
+*.sqlite
+*.sqlite3
+*.log
+node_modules/
+dist/
+build/
+.next/
+.venv/
+__pycache__/
+coverage/
+.DS_Store
+
+# Additional local artifacts
+.envrc
+*.mobileprovision
+*.apk
+*.aab
+.vscode/*.local.json
+.tmp/

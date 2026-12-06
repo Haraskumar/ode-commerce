@@ -1,0 +1,2 @@
+# Permissions — design pending
+Use PRD access baseline. For each endpoint/action document permitted role, resource ownership/assignment/warehouse/zone scope, allowed response fields, state conditions, audit event, positive and negative test IDs. Default deny. Include list/detail/search/export access, active versus completed delivery data, disabled accounts and refund authority. Owner must approve before dependent code.
