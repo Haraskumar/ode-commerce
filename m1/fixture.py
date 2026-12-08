@@ -35,16 +35,19 @@ def insert(db, table, **fields):
 
 
 class Basket:
-    def __init__(self, qty=1, stock=1):
+    def __init__(self, qty=1, stock=1, *, prepare_cart=True):
         with fixture_db() as db:
             self.actor = insert(db, "principal", enabled=True)
             self.customer = insert(db, "customer", principal_id=self.actor)
             self.zone = insert(db, "zone", active=True)
             self.seller = insert(db, "seller", label="Fixture ODE", own_stock=True)
             self.site = insert(db, "site", zone_id=self.zone, seller_id=self.seller)
-            product = insert(db, "product", label="Fixture pack")
+            product = insert(db, "product", label="Fixture pack", category="Essentials",
+                             brand="Fixture", aliases=["sabun", "soap"],
+                             names=Jsonb({"gu": "સાબુ", "hi": "साबुन"}))
             sku = insert(db, "sku", product_id=product, pack="1 unit", requires_expiry=True)
-            self.offer = insert(db, "offer", sku_id=sku, seller_id=self.seller, unit_paise=12000, eligible=True)
+            self.offer = insert(db, "offer", sku_id=sku, seller_id=self.seller, unit_paise=12000,
+                                mrp_paise=13000, eligible=True)
             self.lot = insert(db, "lot", offer_id=self.offer, site_id=self.site,
                               expiry=NOW.date(), cleared=stock)
             self.slot = insert(db, "slot", zone_id=self.zone, starts_at=NOW,
@@ -52,12 +55,13 @@ class Basket:
             self.policy = db.execute("""INSERT INTO policy(version) VALUES (%s)
                 ON CONFLICT(version) DO UPDATE SET version=excluded.version RETURNING id""", (POLICY,)).fetchone()[0]
         self.qty = qty
-        self.cart, self.quote = self.new_cart()
+        if prepare_cart:
+            self.cart, self.quote = self.new_cart()
 
     def new_cart(self, customer=None):
         customer = customer or self.customer
         with fixture_db() as db:
-            cart = insert(db, "cart", customer_id=customer, version=2)
+            cart = insert(db, "cart", customer_id=customer, site_id=self.site, version=2)
             db.execute("INSERT INTO cart_item VALUES (%s,%s,%s)", (cart, self.offer, self.qty))
         return cart, self.new_quote(cart, customer)
 
@@ -80,10 +84,39 @@ class Basket:
                                 "ode.clock": lambda: NOW})
 
 
-if __name__ == "__main__":
-    basket = Basket()
-    for _ in range(2):
-        response = basket.post()
+def demo():
+    basket = Basket(prepare_cart=False)
+    client = Client(**{"ode.synthetic_actor": SyntheticActor(basket.actor), "ode.clock": lambda: NOW})
+
+    def show(response, expected):
         print(response.status_code, response.json())
-        if response.status_code not in (200, 201):
-            raise SystemExit(1)
+        if response.status_code != expected:
+            raise RuntimeError("Unexpected demo result")
+        return response.json()
+
+    catalogue = show(client.get("/v1/catalogue", {"siteId": str(basket.site)}), 200)
+    cart = show(client.post("/v1/carts", {"siteId": str(basket.site)}, content_type="application/json"), 201)
+    cart = show(client.post(f"/v1/carts/{cart['cartId']}/items",
+                            {"offerId": catalogue["items"][0]["offerId"], "quantity": 1,
+                             "cartVersion": cart["cartVersion"]}, content_type="application/json"), 200)
+    quote = show(client.post("/v1/quotes", {"cartId": cart["cartId"], "cartVersion": cart["cartVersion"],
+                            "delivery": "immediate", "locality": "synthetic-ode"}, content_type="application/json"), 201)
+    order = {"quoteId": quote["quoteId"], "cartVersion": quote["cartVersion"], "method": "cod"}
+    results = [show(client.post("/v1/orders", order, content_type="application/json",
+                                HTTP_IDEMPOTENCY_KEY="demo-submit"), expected) for expected in (201, 200)]
+    if results[0] != results[1]:
+        raise RuntimeError("Lost-response retry changed the result")
+    with fixture_db() as db:
+        counts = db.execute("""
+            SELECT (SELECT count(*) FROM purchase WHERE slot_id=s.id),
+                   (SELECT sum(held) FROM lot WHERE site_id=%s), s.booked,
+                   (SELECT count(*) FROM reservation r JOIN lot l ON l.id=r.lot_id WHERE l.site_id=%s)
+            FROM slot s WHERE s.id=%s
+        """, (basket.site, basket.site, basket.slot)).fetchone()
+    print("Purchases, held units, slot bookings, reservation rows:", counts)
+    if counts != (1, 1, 1, 1):
+        raise RuntimeError("Unexpected durable checkout effects")
+
+
+if __name__ == "__main__":
+    demo()

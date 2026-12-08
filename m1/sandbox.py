@@ -63,13 +63,16 @@ def main():
             db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
             db.execute("""GRANT EXECUTE ON FUNCTION m1_checkout_customer(uuid),
                           m1_checkout_slot(uuid,uuid), m1_checkout_items(uuid) TO ode_checkout""")
-            db.execute("GRANT UPDATE (consumed) ON cart TO ode_checkout")
+            db.execute("GRANT INSERT (customer_id, site_id, version), UPDATE (consumed, version) ON cart TO ode_checkout")
+            db.execute("""GRANT INSERT, DELETE, UPDATE (qty, seen_unit_paise, seen_eligible)
+                          ON cart_item TO ode_checkout""")
+            db.execute("GRANT INSERT ON quote TO ode_checkout")
             db.execute("GRANT UPDATE (booked) ON slot TO ode_checkout")
             db.execute("GRANT UPDATE (held) ON lot TO ode_checkout")
             db.execute("GRANT INSERT ON purchase, seller_group, order_line, revision, charge, reservation, tender, allocation, command_result TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable")
-        cmd = ["unittest", "-v", "m1.tests"] if args.action == "test" else ["m1.fixture"]
+        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping"] if args.action == "test" else ["m1.fixture"]
         if args.action == "test" and args.match:
             cmd.extend(["-k", args.match])
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)

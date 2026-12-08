@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 IST = ZoneInfo("Asia/Kolkata")
 POLICY = "ordinary-immediate-m1"
+MIN_TRAVEL = timedelta(minutes=10)  # Synthetic immediate-route model.
 
 
 class Denied(Exception):
@@ -43,12 +44,35 @@ def make_terms(items, version, slot):
               "eligible": x["eligible"]} for x in items]
     goods = sum(x["qty"] * x["price"] for x in lines)
     fee = immediate_fee(sum(x["qty"] * x["price"] for x in lines if x["eligible"]))
+    if goods + fee > 2**63 - 1:
+        raise Denied(409, "refresh_cart")
     return {"lines": lines, "policy": version, "fee": fee, "total": goods + fee,
             "window": [slot[field].astimezone(IST).isoformat() for field in ("starts_at", "ends_at")]}
 
 
 def live_items(cursor, cart):
     return rows(cursor, "SELECT * FROM m1_checkout_items(%s) ORDER BY offer", (cart,))
+
+
+def locked_slot(cursor, slot_id, site_id, locality):
+    slot = first(cursor, "SELECT * FROM m1_checkout_slot(%s,%s)", (slot_id, site_id))
+    if (not slot or not slot["active"] or slot["closed"] or slot["booked"] >= slot["capacity"]
+            or slot["locality"] != locality):
+        raise Denied(409, "refresh_slot")
+    return slot
+
+
+def feasible_delivery(slot, eta, now):
+    start = slot["starts_at"].astimezone(IST)
+    end = slot["ends_at"].astimezone(IST)
+    return (start.date() == end.date() and start.hour >= 6
+            and end <= end.replace(hour=22, minute=0, second=0, microsecond=0)
+            and max(start, now + MIN_TRAVEL) <= eta <= end)
+
+
+def allowed_items(items, slot):
+    return bool(items) and all(i["listed"] and i["own_stock"] and i["seller"] == slot["seller_id"]
+                               for i in items)
 
 
 def plan_holds(cursor, items, site, delivery_date):
@@ -134,7 +158,8 @@ def submit(actor: UUID, key: str, payload: dict, clock):
             raise Denied(401, "unauthenticated")
         q = first(cur, """
             SELECT q.*, c.version, c.consumed FROM quote q JOIN cart c ON c.id=q.cart_id
-            WHERE q.id=%s AND q.customer_id=%s AND c.customer_id=%s FOR UPDATE OF c
+            WHERE q.id=%s AND q.customer_id=%s AND c.customer_id=%s
+              AND (c.site_id IS NULL OR c.site_id=q.site_id) FOR UPDATE OF c
         """, (payload["quoteId"], customer["id"], customer["id"]))
         if not q:
             raise Denied(404, "not_found")
@@ -154,25 +179,18 @@ def submit(actor: UUID, key: str, payload: dict, clock):
             raise Denied(409, "cart_consumed", orderId=str(winner["id"]))
         if payload["cartVersion"] != q["cart_version"] or q["version"] != q["cart_version"]:
             raise Denied(409, "refresh_quote")
-        slot = first(cur, "SELECT * FROM m1_checkout_slot(%s,%s)", (q["slot_id"], q["site_id"]))
-        if (not slot or not slot["active"] or slot["closed"] or slot["booked"] >= slot["capacity"]
-                or slot["locality"] != q["locality"]):
-            raise Denied(409, "refresh_slot")
+        slot = locked_slot(cur, q["slot_id"], q["site_id"], q["locality"])
         items = live_items(cur, q["cart_id"])
         version = first(cur, "SELECT version FROM policy WHERE id=%s", (q["policy_id"],))["version"]
         terms = make_terms(items, version, slot)
-        if (not items or version != POLICY or terms != json.loads(q["terms"])
-                or any(not i["listed"] or not i["own_stock"] or i["seller"] != slot["seller_id"] for i in items)):
+        if not allowed_items(items, slot) or version != POLICY or terms != json.loads(q["terms"]):
             raise Denied(409, "refresh_quote")
         end = slot["ends_at"].astimezone(IST)
-        start = slot["starts_at"].astimezone(IST)
         holds = plan_holds(cur, items, q["site_id"], end.date())
         now = clock()
         if q["expires_at"] <= now:
             raise Denied(409, "refresh_quote")
-        # Synthetic feasibility model: the fixture requires ten minutes from acceptance to doorstep.
-        if (start.date() != end.date() or start.hour < 6 or (end.hour, end.minute, end.second, end.microsecond) > (22, 0, 0, 0)
-                or not max(start, now + timedelta(minutes=10)) <= q["eta"] <= end):
+        if not feasible_delivery(slot, q["eta"], now):
             raise Denied(409, "refresh_slot")
         active = first(cur, """
             SELECT count(*) AS n FROM purchase p JOIN tender t ON t.order_id=p.id

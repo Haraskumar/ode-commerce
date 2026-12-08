@@ -48,6 +48,14 @@ MV identifiers supplement, never replace, the PRD cases. Use the [command contra
 
 **M1 independent-review follow-up (8 December 2026):** `m1.sandbox test --match review` passed 9 focused tests (4.139 s); `m1.sandbox test` passed all 19 tests (13.474 s) on a second fresh PostgreSQL 17.12 cluster. Both applied migrations 0001 and 0002, replayed the migration runner with nothing pending and stopped. The focused tests include a checkout committing while an independent purchase transaction still holds its locks, post-commit insert denials, an isolated composite charge FK failure, and excluded-item pricing after same-key stock recovery. This evidence is for M1 only.
 
+### Local catalogue, cart and quote evidence
+
+On 8 December 2026, the [request-boundary shopping suite](../m1/test_shopping.py) passed **7/7** on a new PostgreSQL 17.12 cluster (2.858 s). A separate clean run passed **26/26** (19 existing M1 tests plus 7 shopping tests, 20.106 s). Run the focused suite with `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_shopping`. The full suite and demo use the [Windows runner](../README.md#run-the-synthetic-m1-checkout-on-windows).
+
+The cases exercise scoped catalogue/detail/search/categories and pagination, separate owned carts and quote reads, invalid writes, cart-version conflicts, changed price/listing/stock/slot, eligible and excluded fee boundaries, and the lost-response path. Separate PostgreSQL connections race two edits, then race cart mutation against checkout: either the old quote loses or a consumed cart refuses the edit. Neither permits a mixed outcome. A third clean demo run seeded no cart or quote, produced a ₹130 COD order (201), replayed it (200), and queried one purchase, one held unit, one slot booking and one reservation row. All three runs applied 0001–0003 and the second migration invocation had nothing to apply. These results cover synthetic immediate own-stock COD only; they are not launch evidence.
+
+**Shopping assessment follow-up:** Before fixes, five of eight new probes failed (input/cursor handling, search, inactive-site edits, restricted stale quote and locked-window ETA). Final run: `test --match assessment` passed **10/10 in 2.644 s**; all **36/36 passed in 25.203 s** on another fresh PostgreSQL 17.12 cluster. Includes separate-connection quote/checkout and edit/quote races, direct site-scope constraint checks and the bigint boundary. The demo on a third cluster again returned 201 then 200 for the same order with counts (1 purchase, 1 held unit, 1 slot booking, 1 reservation). All three applied 0001–0004, reported nothing pending on replay and stopped. These are fresh-cluster checks, not a populated-database upgrade test.
+
 ### Later security evidence (planned, not run)
 
 | ID / earliest feature | Negative check / required outcome |

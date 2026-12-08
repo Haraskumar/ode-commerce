@@ -1,0 +1,283 @@
+"""Own-stock shopping for one selected service site; no guest identity or stock holds here."""
+import json
+from datetime import timedelta
+
+from django.db import connection, transaction
+from psycopg.types.json import Jsonb
+
+from .checkout import (IST, MIN_TRAVEL, POLICY, Denied, allowed_items, feasible_delivery,
+                       first, live_items, locked_slot, make_terms, plan_holds, rows)
+
+# Synthetic clock inputs only; not approved production expiry or ETA policies.
+QUOTE_LIFETIME = timedelta(minutes=5)
+DISPLAY_LEAD = timedelta(minutes=20)
+MAX_QUANTITY = 2**31 - 1
+
+
+def customer(cur, actor):
+    record = first(cur, "SELECT * FROM m1_checkout_customer(%s)", (actor,))
+    if not record:
+        raise Denied(401, "unauthenticated")
+    return record
+
+
+def service_site(cur, site_id, *, owned_cart=False):
+    site = first(cur, """
+        SELECT t.id, t.zone_id, z.locality FROM site t JOIN zone z ON z.id=t.zone_id
+        JOIN seller s ON s.id=t.seller_id
+        WHERE t.id=%s AND z.active AND s.own_stock
+    """, (site_id,))
+    if not site:
+        if owned_cart:
+            raise Denied(409, "refresh_slot")
+        raise Denied(404, "not_found")
+    return site
+
+
+def quote_eta(slot, now):
+    return min(slot["ends_at"], max(slot["starts_at"], now + DISPLAY_LEAD))
+
+
+def immediate_slot(cur, zone, now):
+    # Only in-hours immediate delivery today. Never silently offer a different service day.
+    local = now.astimezone(IST)
+    opening = local.replace(hour=6, minute=0, second=0, microsecond=0)
+    closing = opening.replace(hour=22)
+    if not opening <= now < closing:
+        return None
+    slot = first(cur, """
+        SELECT id, starts_at, ends_at FROM slot
+        WHERE zone_id=%s AND NOT closed AND booked<capacity AND starts_at>=%s
+          AND ends_at<=%s AND ends_at>%s
+        ORDER BY greatest(starts_at,%s), ends_at, id LIMIT 1
+    """, (zone, opening, closing, now + MIN_TRAVEL, now + DISPLAY_LEAD))
+    if slot:
+        slot["eta"] = quote_eta(slot, now)
+    return slot
+
+
+# Joining through site AND seller keeps private/unlisted/other-source offers out
+# of all three public projections. No raw quantities, costs or lot IDs leave the service.
+PRODUCTS = """
+    FROM site t JOIN zone z ON z.id=t.zone_id AND z.active
+    JOIN seller s ON s.id=t.seller_id AND s.own_stock
+    JOIN offer o ON o.seller_id=s.id AND o.listed
+    JOIN sku k ON k.id=o.sku_id JOIN product p ON p.id=k.product_id
+    JOIN LATERAL (
+        SELECT count(*) AS lots, COALESCE(sum(b.cleared-b.held) FILTER (
+            WHERE b.expiry >= %s OR (b.expiry IS NULL AND NOT k.requires_expiry)),0) AS units
+        FROM lot b WHERE b.site_id=t.id AND b.offer_id=o.id
+    ) a ON a.lots>0
+    WHERE t.id=%s
+"""
+DISPLAY = """
+    SELECT o.id, COALESCE(nullif(p.names->>%s,''),p.label) AS label, p.category, p.brand,
+           k.variant,k.pack,p.image_path,o.mrp_paise,o.unit_paise,o.eligible,s.label AS seller,a.units
+"""
+
+
+def public_item(row):
+    return {"offerId": row["id"], "name": row["label"], "brand": row["brand"],
+            "category": row["category"], "variant": row["variant"], "pack": row["pack"],
+            "imagePath": row["image_path"], "mrpPaise": row["mrp_paise"],
+            "unitPaise": row["unit_paise"], "feeEligible": row["eligible"],
+            "seller": row["seller"], "available": row["units"] > 0}
+
+
+def catalogue(site_id, now, *, lang, limit, after=None, query="", category="", offer=None, categories=False):
+    with connection.cursor() as cur:
+        site = service_site(cur, site_id)
+        slot = immediate_slot(cur, site["zone_id"], now)
+        params = [now.astimezone(IST).date(), site_id]
+        source = PRODUCTS
+        if categories:
+            source += " AND a.units>0 AND p.category>%s GROUP BY p.category ORDER BY p.category LIMIT %s"
+            page = rows(cur, "SELECT p.category " + source, (*params, after or "", limit + 1))
+            names = [r["category"] for r in page[:limit]]
+            return {"categories": names, "next": names[-1] if len(page) > limit else None}
+        if offer:
+            source += " AND o.id=%s"
+            params.append(offer)
+        else:
+            source += " AND a.units>0"
+            if after:
+                source += " AND o.id>%s"
+                params.append(after)
+            if category:
+                source += " AND p.category=%s"
+                params.append(category)
+            if query:
+                source += """ AND EXISTS (SELECT 1 FROM unnest(p.aliases ||
+                              ARRAY[p.label,p.brand,p.names->>'en',p.names->>'hi',p.names->>'gu']) AS term
+                              WHERE strpos(lower(term),lower(%s))>0)"""
+                params.append(query)
+        page = rows(cur, DISPLAY + source + " ORDER BY o.id LIMIT %s", (lang, *params, limit + 1))
+        estimate = slot["eta"].astimezone(IST).isoformat() if slot else None
+        if offer:
+            if not page:
+                raise Denied(404, "not_found")
+            return {**public_item(page[0]), "deliveryEstimate": estimate, "currency": "INR"}
+        return {"items": [public_item(r) for r in page[:limit]], "deliveryEstimate": estimate,
+                "currency": "INR", "next": page[limit - 1]["id"] if len(page) > limit else None}
+
+
+def owned_cart(cur, actor, cart_id):
+    owner = customer(cur, actor)
+    cart = first(cur, """SELECT id,site_id,version,consumed FROM cart WHERE id=%s
+                         AND customer_id=%s FOR UPDATE""", (cart_id, owner["id"]))
+    if not cart:
+        raise Denied(404, "not_found")
+    return owner, cart
+
+
+def check_version(cart, version):
+    if cart["consumed"]:
+        raise Denied(409, "cart_consumed")
+    if cart["version"] != version:
+        raise Denied(409, "refresh_cart")
+    if not cart["site_id"]:
+        raise Denied(409, "select_service_area")
+
+
+def cart_view(cur, cart, now):
+    lines = rows(cur, """SELECT offer_id,qty,seen_unit_paise,seen_eligible FROM cart_item
+                         WHERE cart_id=%s ORDER BY offer_id""", (cart["id"],))
+    offers = {}
+    if lines:
+        available = rows(cur, DISPLAY + PRODUCTS + " AND o.id=ANY(%s)",
+                         ("en", now.astimezone(IST).date(), cart["site_id"], [l["offer_id"] for l in lines]))
+        offers = {r["id"]: r for r in available}
+    output = []
+    for line in lines:
+        item = offers.get(line["offer_id"])
+        warnings = []
+        if not item or item["units"] < line["qty"]:
+            warnings.append("unavailable_quantity")
+        if item and line["seen_unit_paise"] is not None and (
+                item["unit_paise"] != line["seen_unit_paise"] or item["eligible"] != line["seen_eligible"]):
+            warnings.append("terms_changed")
+        output.append({"offerId": line["offer_id"], "quantity": line["qty"], "warnings": warnings,
+                       "current": public_item(item) if item else None})
+    return {"cartId": cart["id"], "siteId": cart["site_id"], "cartVersion": cart["version"],
+            "consumed": cart["consumed"], "items": output, "currency": "INR"}
+
+
+@transaction.atomic
+def list_carts(actor, limit, after):
+    with connection.cursor() as cur:
+        owner = customer(cur, actor)
+        page = rows(cur, """SELECT id,site_id,version FROM cart WHERE customer_id=%s AND NOT consumed
+                            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
+                    (owner["id"], after, after, limit + 1))
+        return {"carts": [{"cartId": c["id"], "siteId": c["site_id"], "cartVersion": c["version"]}
+                          for c in page[:limit]], "next": page[limit-1]["id"] if len(page) > limit else None}
+
+
+@transaction.atomic
+def open_cart(actor, site_id, now):
+    with connection.cursor() as cur:
+        owner = customer(cur, actor)
+        service_site(cur, site_id)
+        cart = first(cur, """INSERT INTO cart(customer_id,site_id,version) VALUES (%s,%s,1)
+                             RETURNING id,site_id,version,consumed""", (owner["id"], site_id))
+        return cart_view(cur, cart, now)
+
+
+@transaction.atomic
+def get_cart(actor, cart_id, now):
+    with connection.cursor() as cur:
+        _, cart = owned_cart(cur, actor, cart_id)
+        return cart_view(cur, cart, now)
+
+
+@transaction.atomic
+def edit_line(actor, cart_id, offer, version, action, quantity, now):
+    with connection.cursor() as cur:
+        _, cart = owned_cart(cur, actor, cart_id)
+        check_version(cart, version)
+        if action != "DELETE":
+            service_site(cur, cart["site_id"], owned_cart=True)
+        existing = first(cur, "SELECT qty FROM cart_item WHERE cart_id=%s AND offer_id=%s", (cart_id, offer))
+        if action != "POST" and not existing:
+            raise Denied(404, "not_found")
+        if action == "DELETE":
+            cur.execute("DELETE FROM cart_item WHERE cart_id=%s AND offer_id=%s", (cart_id, offer))
+        else:
+            item = first(cur, DISPLAY + PRODUCTS + " AND o.id=%s",
+                         ("en", now.astimezone(IST).date(), cart["site_id"], offer))
+            if not item:
+                raise Denied(404, "not_found")
+            desired = quantity + (existing["qty"] if existing and action == "POST" else 0)
+            if desired > MAX_QUANTITY or desired > item["units"]:
+                raise Denied(409, "unavailable_quantity")
+            cur.execute("""INSERT INTO cart_item(cart_id,offer_id,qty,seen_unit_paise,seen_eligible)
+                           VALUES (%s,%s,%s,%s,%s) ON CONFLICT(cart_id,offer_id) DO UPDATE SET
+                           qty=excluded.qty,seen_unit_paise=excluded.seen_unit_paise,
+                           seen_eligible=excluded.seen_eligible""",
+                        (cart_id, offer, desired, item["unit_paise"], item["eligible"]))
+        cart["version"] = first(cur, "UPDATE cart SET version=version+1 WHERE id=%s RETURNING version",
+                                (cart_id,))["version"]
+        return cart_view(cur, cart, now)
+
+
+def quoted_bill(q):
+    terms = q["terms"]
+    subtotal = terms["total"] - terms["fee"]
+    return {"quoteId": q["id"], "cartId": q["cart_id"], "cartVersion": q["cart_version"],
+            "delivery": "immediate", "method": "cod", "currency": "INR",
+            "items": [{"offerId": l["offer"], "seller": l["issuer"], "name": l["label"], "pack": l["pack"],
+                       "quantity": l["qty"], "unitPaise": l["price"], "feeEligible": l["eligible"],
+                       "linePaise": l["qty"] * l["price"]} for l in terms["lines"]],
+            "goodsPaise": subtotal, "eligiblePaise": sum(l["qty"] * l["price"] for l in terms["lines"] if l["eligible"]),
+            "discountPaise": 0, "walletPaise": 0, "feePaise": terms["fee"], "payablePaise": terms["total"],
+            "deliveryWindow": terms["window"], "deliveryEstimate": q["eta"].astimezone(IST).isoformat(),
+            "expiresAt": q["expires_at"].astimezone(IST).isoformat()}
+
+
+@transaction.atomic
+def issue_quote(actor, cart_id, version, locality, clock):
+    with connection.cursor() as cur:
+        owner, cart = owned_cart(cur, actor, cart_id)
+        if owner["suspended"] or owner["prepaid_only"]:
+            raise Denied(403, "order_restricted")
+        check_version(cart, version)
+        site = service_site(cur, cart["site_id"], owned_cart=True)
+        candidate = immediate_slot(cur, site["zone_id"], clock())
+        if not candidate or site["locality"] != locality:
+            raise Denied(409, "refresh_slot")
+        slot = locked_slot(cur, candidate["id"], site["id"], locality)
+        items = live_items(cur, cart_id)
+        if not allowed_items(items, slot):
+            raise Denied(409, "refresh_cart")
+        plan_holds(cur, items, site["id"], slot["ends_at"].astimezone(IST).date())  # check only
+        now = clock()
+        # Discovery is advisory. Recompute the promise from the locked window
+        # and current time after waiting for slot, offer and inventory locks.
+        eta = quote_eta(slot, now)
+        expires = min(now + QUOTE_LIFETIME, eta - MIN_TRAVEL)
+        local = now.astimezone(IST)
+        if (expires <= now or not 6 <= local.hour < 22
+                or slot["starts_at"].astimezone(IST).date() != local.date()
+                or not feasible_delivery(slot, eta, now)):
+            raise Denied(409, "refresh_slot")
+        terms = make_terms(items, POLICY, slot)
+        record = first(cur, """INSERT INTO quote(customer_id,cart_id,cart_version,policy_id,slot_id,site_id,
+                               zone_id,terms,locality,expires_at,eta)
+                               SELECT %s,%s,%s,id,%s,%s,%s,%s,%s,%s,%s FROM policy WHERE version=%s
+                               RETURNING id,cart_id,cart_version,expires_at,eta""",
+                       (owner["id"], cart_id, version, candidate["id"], site["id"], site["zone_id"],
+                        Jsonb(terms), locality, expires, eta, POLICY))
+        if not record:
+            raise Denied(409, "refresh_quote")
+        return quoted_bill({**record, "terms": terms})
+
+
+@transaction.atomic
+def get_quote(actor, quote_id):
+    with connection.cursor() as cur:
+        owner = customer(cur, actor)
+        q = first(cur, """SELECT id,cart_id,cart_version,eta,expires_at,terms FROM quote
+                          WHERE id=%s AND customer_id=%s""", (quote_id, owner["id"]))
+        if not q:
+            raise Denied(404, "not_found")
+        return quoted_bill({**q, "terms": json.loads(q["terms"])})
