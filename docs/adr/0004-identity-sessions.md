@@ -1,0 +1,16 @@
+# ADR-0004: Verified identity and revocable access
+
+**Status:** Proposed
+**Date:** 2026-12-07
+
+**Context:** Customers need one history across app/web; staff access can change while signed in. An order reference or a rider's old assignment must not grant access.
+
+**Options and tradeoffs:** Opaque sessions require a database lookup but simplify revocation. Managed identity can reduce credential operations but adds cost, migration and integration work. Signed access tokens alone do not enforce current resource ownership.
+
+**Decision:** Propose stable internal principals, OTP verification at checkout, revocable web/app sessions, privileged MFA and per-command resource checks. Select OTP service, verification/recovery limits and staff authentication path only after review.
+
+**Consequences and risks:** Phone reallocation and recovery can expose history; define a reviewed recovery procedure. Minimize customer fields and avoid durable staff contact caches. Keep delivery codes separate from login credentials.
+
+**Validation / rollback:** Test verified guest on second channel, disabled/expired session, scoped vendor download and reassignment with stale pending rider action. Migrate authentication by mapping identity providers to existing internal IDs, not by creating new order owners.
+
+**Owner approval:** Pending. See the [pilot design](../ARCHITECTURE.md) and [decision register](../DECISIONS.md).

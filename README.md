@@ -1,12 +1,46 @@
 # ODE Commerce (working title)
-Hyperlocal hybrid commerce for Ode, Anand, Gujarat. Own warehouse stock plus local partner supply, consolidated fulfilment and doorstep delivery.
 
-**Status:** planning; no application code, infrastructure or live integrations yet.
+ODE Commerce is a planned doorstep delivery service for households in Ode, Anand, Gujarat. Customers will be able to order daily essentials from ODE’s godown and local partner shops through a mobile app or website, in Gujarati, Hindi or English. The main pilot question is whether customers come back for a second order.
 
-Start with [PRD](docs/PRD.md), [open decisions](docs/DECISIONS.md), [roadmap](docs/ROADMAP.md), [security](docs/SECURITY.md) and [agent rules](AGENTS.md). The original detailed PRD in the project conversation remains the source for finer features until incorporated and reviewed here. The repository baseline is a draft, not a signed-off specification.
+**Current stage — synthetic backend slice.** M1 checkout runs locally against a disposable PostgreSQL 17 cluster. The customer app technology, production hosting, later workflows and live integrations remain open.
 
-## Workflow
-Use one private Git repository. Each change has a task ID, branch, tests, human-reviewed diff and documentation update where relevant. Do not put real customer data or credentials in this repository. No deployment before release gates pass.
+## How an order works
 
-## Setup baseline v1.1
-Read AGENTS.md, docs/ENGINEERING_STANDARDS.md, docs/BACKLOG.md and docs/PROMPTS.md. The Cline and Copilot rule adapters reference AGENTS.md. Architecture and implementation remain unapproved.
+A customer places one order with one checkout and one delivery fee. ODE sells and bills for its own stock. Each partner shop sells and bills for its own items. The customer can find all seller bills on the same order page.
+
+For a single partner item, a rider can collect the prepared item from the shop and deliver it directly. For a multi-item order involving a partner, the team brings the partner items to the godown, packs the complete order and assigns one rider for doorstep delivery. Customers see the possible partner preparation delay before paying.
+
+## Where to start
+
+| If you need to… | Read |
+|---|---|
+| Understand pilot scope, business rules and acceptance cases | [Product requirements](docs/PRD.md) |
+| Check whether a choice is approved, proposed or open | [Decision register](docs/DECISIONS.md) |
+| Start a task with Codex, Cline or Copilot | [Repository instructions](AGENTS.md) |
+| Write or review a change | [Engineering standards](docs/ENGINEERING_STANDARDS.md), [security requirements](docs/SECURITY.md) and [testing strategy](docs/TESTING.md) |
+| Find the next milestone, available tasks or current progress | [Roadmap](docs/ROADMAP.md), [backlog](docs/BACKLOG.md) and [progress](docs/PROGRESS.md) |
+| Find example prompts for a coding assistant | [Prompt examples](docs/PROMPTS.md) |
+
+Use the repository PRD for the current product baseline. If a decision record conflicts with it, identify the affected requirement and check the latest explicit owner decision before implementing that part. Record approved changes in the relevant documents so a new contributor can work from the repository alone.
+
+## Working in this repository
+
+Start with an owner-requested task or an approved issue. Inspect the current branch and changes, keep the diff within scope, run checks appropriate to the change and update affected documentation. The owner reviews the diff and authorizes merges and releases. Deployment also requires the applicable release checks to pass.
+
+Use synthetic customer data for development and testing. Keep credentials and real customer records out of the repository. The root agent instructions define the approval boundaries for dependencies, sensitive changes and Git operations.
+
+## Run the synthetic M1 checkout on Windows
+
+Use 64-bit CPython 3.14 (tested: **3.14.7**), PowerShell, curl and tar. From the repository root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\setup-m1.ps1
+.\.venv\Scripts\python.exe -m m1.sandbox test
+.\.venv\Scripts\python.exe -m m1.sandbox demo
+```
+
+Setup installs hash-pinned Python wheels into the project venv and extracts the SHA-256-pinned EDB Windows binary distribution under ignored `.tmp/m1-tools`; no Windows service, system PostgreSQL installation or administrator step is needed. The process-scoped execution policy above does not change machine settings. Exact versions: Django **5.2.20**, Psycopg + binary driver **3.3.9**, PostgreSQL **17.12** (EDB Windows build **17.12-3**). Transitive pins and wheel hashes: [requirements-m1.lock](requirements-m1.lock).
+
+Each run initializes a **new** data directory under `.tmp/m1-clusters`, a random loopback port and per-run SCRAM credentials. The runner applies the Django migration twice, uses a restricted checkout login, stops PostgreSQL and prints the stopped directory. No database URL or existing cluster is accepted by the runner. Stopped synthetic data directories are retained locally for inspection; remove only a specific stopped disposable directory when no longer needed. Schema rollback for this local fixture is a new empty cluster, not reversing real financial writes.
+
+The demo sends two requests through Django's `POST /v1/orders` view in-process: first submit (201), then a simulated lost-response retry (200). Both show the same reference and ₹130 due. The actor and fixture clock are supplied by trusted harness objects, **not** HTTP identity headers. There is no public login, production server or real payment. The test-only clock uses 12:00 IST, an immediate synthetic estimate with ten minutes minimum travel time, and a default cap of two active COD orders. None is live operating policy.

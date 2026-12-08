@@ -1,0 +1,82 @@
+"""Windows M1 runner: always initialize a new cluster, never adopt an existing DB."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+
+import psycopg
+from psycopg import sql
+
+ROOT = Path(__file__).resolve().parents[1]
+PG = ROOT / ".tmp/m1-tools/pgsql/bin"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("test", "demo"))
+    parser.add_argument("--match", help="unittest -k pattern for a focused test run")
+    args = parser.parse_args()
+    if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
+        raise SystemExit("Expected the pinned PostgreSQL 17.12 Windows binaries")
+    base = ROOT / ".tmp/m1-clusters"
+    base.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=base))
+    data = folder / "data"
+    admin = secrets.token_urlsafe(32)
+    runtime = secrets.token_urlsafe(32)
+    # Do not inherit ambient libpq service files, credentials or connection overrides.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")}
+    pwfile = folder / "init-password"
+    pwfile.write_text(admin, encoding="ascii")
+    try:
+        subprocess.run([PG / "initdb.exe", "-D", data, "-U", "ode_fixture",
+                        "-A", "scram-sha-256", "--pwfile", pwfile, "--locale=C",
+                        "--encoding=UTF8"], check=True, env=env)
+    finally:
+        pwfile.unlink(missing_ok=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    ctl = [str(PG / "pg_ctl.exe"), "-D", str(data)]
+    subprocess.run([*ctl, "-w", "-l", str(folder / "server.log"), "-o",
+                    f"-h 127.0.0.1 -p {port}", "start"], check=True, env=env)
+    try:
+        # Authenticate with a per-run random secret; verify data_directory before writes.
+        with psycopg.connect(host="127.0.0.1", port=port, user="ode_fixture", password=admin,
+                             dbname="postgres", autocommit=True) as db:
+            if Path(db.execute("SHOW data_directory").fetchone()[0]).resolve() != data.resolve():
+                raise RuntimeError("Unexpected database directory")
+            db.execute("CREATE DATABASE ode_m1_test")
+            db.execute(sql.SQL("CREATE ROLE ode_checkout LOGIN PASSWORD {}").format(sql.Literal(runtime)))
+        env.update(ODE_M1_ROLE="ode_fixture", ODE_M1_PASSWORD=admin, ODE_M1_PORT=str(port),
+                   DJANGO_SETTINGS_MODULE="m1.settings")
+        migrate = [sys.executable, "-m", "django", "migrate", "--noinput"]
+        for _ in range(2):
+            subprocess.run(migrate, cwd=ROOT, env=env, check=True)
+        with psycopg.connect(host="127.0.0.1", port=port, user="ode_fixture", password=admin,
+                             dbname="ode_m1_test") as db:
+            db.execute("GRANT USAGE ON SCHEMA public TO ode_checkout")
+            db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
+            db.execute("""GRANT EXECUTE ON FUNCTION m1_checkout_customer(uuid),
+                          m1_checkout_slot(uuid,uuid), m1_checkout_items(uuid) TO ode_checkout""")
+            db.execute("GRANT UPDATE (consumed) ON cart TO ode_checkout")
+            db.execute("GRANT UPDATE (booked) ON slot TO ode_checkout")
+            db.execute("GRANT UPDATE (held) ON lot TO ode_checkout")
+            db.execute("GRANT INSERT ON purchase, seller_group, order_line, revision, charge, reservation, tender, allocation, command_result TO ode_checkout")
+        env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
+                   ODE_M1_SYNTHETIC="disposable")
+        cmd = ["unittest", "-v", "m1.tests"] if args.action == "test" else ["m1.fixture"]
+        if args.action == "test" and args.match:
+            cmd.extend(["-k", args.match])
+        subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)
+    finally:
+        subprocess.run([*ctl, "-m", "fast", "-w", "stop"], env=env, check=True)
+        print(f"Stopped disposable cluster: {folder}")
+
+
+if __name__ == "__main__":
+    main()
