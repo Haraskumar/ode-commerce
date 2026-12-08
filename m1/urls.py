@@ -7,18 +7,32 @@ from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
-from django.db import DatabaseError, InterfaceError, OperationalError
+from django.db import DatabaseError, InterfaceError, OperationalError, connection, transaction
 from django.http import JsonResponse
 from django.urls import path
 from django.utils import timezone
 
-from . import shopping
-from .checkout import Denied, submit
+from . import identity, shopping
+from .checkout import Denied, first, submit
 
 
 @dataclass(frozen=True)
 class SyntheticActor:
     principal_id: UUID
+
+
+@dataclass(repr=False)
+class LocalSessionChannel:
+    """In-process test transport. Not a header, cookie, request field or customer selector."""
+    grant: identity.SessionGrant | None = None
+
+
+def local_channel(request):
+    identity.require_local()
+    channel = request.META.get("ode.local_session")
+    if not isinstance(channel, LocalSessionChannel):
+        raise Denied(401, "unauthenticated")
+    return channel
 
 
 def unique_fields(pairs):
@@ -36,8 +50,12 @@ def api(*methods, private=True, query=False, failure="request_failed"):
         def handle(request, **path_params):
             # Only a trusted in-process harness supplies these objects, never HTTP headers.
             actor = request.META.get("ode.synthetic_actor")
-            if not getattr(settings, "M1_ALLOW_SYNTHETIC_ACTOR", False) or (
-                    private and not isinstance(actor, SyntheticActor)):
+            channel = request.META.get("ode.local_session")
+            fixture_actor = (getattr(settings, "M1_ALLOW_SYNTHETIC_ACTOR", False)
+                             and isinstance(actor, SyntheticActor) and channel is None)
+            session_request = (identity.local_enabled() and actor is None
+                               and isinstance(channel, LocalSessionChannel) and channel.grant is not None)
+            if not getattr(settings, "ODE_DISPOSABLE", False) or (private and not (fixture_actor or session_request)):
                 return JsonResponse({"error": "unauthenticated"}, status=401)
             if request.method not in methods:
                 return JsonResponse({"error": "method_not_allowed"}, status=405)
@@ -45,7 +63,12 @@ def api(*methods, private=True, query=False, failure="request_failed"):
                 if request.GET and not (query and request.method == "GET"):
                     raise ValueError("unexpected query fields")
                 clock = request.META.get("ode.clock", timezone.now)
-                status, body = view(request, actor.principal_id if private else None, clock, **path_params)
+                if private and session_request:
+                    with transaction.atomic():
+                        principal = identity.resolve_session(channel.grant.token, clock)
+                        status, body = view(request, principal, clock, **path_params)
+                else:
+                    status, body = view(request, actor.principal_id if private else None, clock, **path_params)
                 return JsonResponse(body, status=status)
             except (ValueError, RecursionError, RequestDataTooBig):
                 return JsonResponse({"error": "invalid_request"}, status=400)
@@ -182,7 +205,50 @@ def quote_detail(request, actor, clock, quote_id):
     return 200, shopping.get_quote(actor, identifier(quote_id))
 
 
+@api("POST", private=False)
+def login_challenge(request, _actor, clock):
+    local_channel(request)
+    data = body(request, "phone", "purpose")
+    return 202, identity.challenge(data["phone"], data["purpose"], request.META.get("REMOTE_ADDR"), clock)
+
+
+@api("POST", private=False)
+def login_verify(request, _actor, clock):
+    channel = local_channel(request)
+    data = body(request, "challengeId", "purpose", "code")
+    previous = channel.grant.token if channel.grant else None
+    channel.grant = identity.verify(identifier(data["challengeId"]), data["purpose"], data["code"], clock, previous)
+    return 200, {"authenticated": True}
+
+
+@api("POST", private=False)
+def sign_out(request, _actor, clock):
+    channel = local_channel(request)
+    body(request)
+    if channel.grant:
+        identity.logout(channel.grant.token, clock)
+        channel.grant = None
+    return 200, {"authenticated": False}
+
+
+@api("GET")
+@transaction.atomic
+def order_detail(request, actor, clock, order_id):
+    with connection.cursor() as cur:
+        owner = shopping.customer(cur, actor)
+        order = first(cur, """SELECT p.state,r.response FROM purchase p
+                              JOIN command_result r ON r.order_id=p.id
+                              WHERE p.id=%s AND p.customer_id=%s""",
+                      (identifier(order_id), owner["id"]))
+        if not order:
+            raise Denied(404, "not_found")
+        return 200, {**json.loads(order["response"]), "state": order["state"]}
+
+
 urlpatterns = [
+    path("v1/auth/customer/challenges", login_challenge),
+    path("v1/auth/customer/verify", login_verify),
+    path("v1/auth/logout", sign_out),
     path("v1/catalogue", catalogue),
     path("v1/catalogue/categories", catalogue, {"categories": True}),
     path("v1/catalogue/<str:offer_id>", catalogue),
@@ -193,4 +259,5 @@ urlpatterns = [
     path("v1/quotes", quote),
     path("v1/quotes/<str:quote_id>", quote_detail),
     path("v1/orders", checkout),
+    path("v1/orders/<str:order_id>", order_detail),
 ]

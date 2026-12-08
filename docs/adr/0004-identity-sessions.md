@@ -14,3 +14,5 @@
 **Validation / rollback:** Test verified guest on second channel, disabled/expired session, scoped vendor download and reassignment with stale pending rider action. Migrate authentication by mapping identity providers to existing internal IDs, not by creating new order owners.
 
 **Owner approval:** Pending. See the [pilot design](../ARCHITECTURE.md) and [decision register](../DECISIONS.md).
+
+**Local evidence boundary (8 December 2026):** the disposable [customer login harness](../API_SPEC.md#disposable-customer-login-and-session-lifecycle) exercises server-side verification and revocation through an in-process test channel. It neither implements a production web/mobile transport nor approves this ADR. Haras still chooses the web/mobile session transport, internal or managed identity, the real OTP provider and the recovery policy before real-user access.

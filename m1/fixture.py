@@ -12,7 +12,8 @@ from django.db import connection, transaction
 from django.test import Client
 
 from .checkout import IST, POLICY, first, live_items, make_terms
-from .urls import SyntheticActor
+from .identity import LOGIN, mailbox
+from .urls import LocalSessionChannel, SyntheticActor
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=IST)
 
@@ -86,7 +87,7 @@ class Basket:
 
 def demo():
     basket = Basket(prepare_cart=False)
-    client = Client(**{"ode.synthetic_actor": SyntheticActor(basket.actor), "ode.clock": lambda: NOW})
+    client = Client(**{"ode.local_session": LocalSessionChannel(), "ode.clock": lambda: NOW})
 
     def show(response, expected):
         print(response.status_code, response.json())
@@ -94,6 +95,12 @@ def demo():
             raise RuntimeError("Unexpected demo result")
         return response.json()
 
+    phone = "+12025550100"
+    challenge = show(client.post("/v1/auth/customer/challenges", {"purpose": LOGIN, "phone": phone},
+                                 content_type="application/json"), 202)
+    show(client.post("/v1/auth/customer/verify",
+                     {**challenge, "code": mailbox.take(phone, challenge["challengeId"])},
+                     content_type="application/json"), 200)
     catalogue = show(client.get("/v1/catalogue", {"siteId": str(basket.site)}), 200)
     cart = show(client.post("/v1/carts", {"siteId": str(basket.site)}, content_type="application/json"), 201)
     cart = show(client.post(f"/v1/carts/{cart['cartId']}/items",
@@ -116,6 +123,9 @@ def demo():
     print("Purchases, held units, slot bookings, reservation rows:", counts)
     if counts != (1, 1, 1, 1):
         raise RuntimeError("Unexpected durable checkout effects")
+    show(client.get("/v1/orders/" + results[0]["orderId"]), 200)
+    show(client.post("/v1/auth/logout", {}, content_type="application/json"), 200)
+    show(client.get("/v1/orders/" + results[0]["orderId"]), 401)
 
 
 if __name__ == "__main__":

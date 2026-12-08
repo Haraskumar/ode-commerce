@@ -10,7 +10,18 @@ INSTALLED_APPS = ["m1"]
 USE_TZ = True
 TIME_ZONE = "Asia/Kolkata"
 MIDDLEWARE = []
-M1_ALLOW_SYNTHETIC_ACTOR = os.environ.get("ODE_M1_SYNTHETIC") == "disposable"
+ODE_DISPOSABLE = os.environ.get("ODE_M1_SYNTHETIC") == "disposable"
+M1_ALLOW_SYNTHETIC_ACTOR = ODE_DISPOSABLE
+CUSTOMER_AUTH_MODE = os.environ.get("ODE_M1_AUTH_MODE", "disabled")
+LOCAL_LOGIN_KEY = os.environ.get("ODE_M1_AUTH_KEY") if ODE_DISPOSABLE else None
+# Deterministic test thresholds, not operating policy or provider settings.
+LOGIN_CODE_SECONDS = 120
+LOGIN_SESSION_SECONDS = 1800
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_ATTEMPTS = 3
+LOGIN_PHONE_SENDS = 4
+LOGIN_SOURCE_SENDS = 40
+LOGIN_GLOBAL_SENDS = 200
 DATA_UPLOAD_MAX_MEMORY_SIZE = 4096
 # Fixture policy, not a production abuse threshold.
 M1_COD_CAP = 2

@@ -7,5 +7,9 @@
 
 2026-12-08 — Local catalogue, owned cart and server quote now feed existing M1 checkout. [Shopping evidence](TESTING.md#local-catalogue-cart-and-quote-evidence): 7 focused and 26 total tests passed on separate disposable clusters. Independent review pending; no production scope or release change.
 
+2026-12-08 — Local customer phone challenge and revocable session now feed the synthetic shopping/checkout flow. Focused 7/7 and full 43/43 passed; demo retained exactly one purchase/hold/booking on retry and denied order access after logout. Web/native transport, production identity/recovery and OTP provider selection remain open under ADR-0004/D05. No real-customer activation.
+
+2026-12-08 — Local identity review corrections: parent-first session lock, irreversible revocation timestamp, missing-peer rejection and committed disabled-code cleanup. [Focused and full regression evidence](TESTING.md#customer-identity-local-runs). No change to provider, credential transport, recovery policy or release status.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

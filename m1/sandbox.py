@@ -67,12 +67,21 @@ def main():
             db.execute("""GRANT INSERT, DELETE, UPDATE (qty, seen_unit_paise, seen_eligible)
                           ON cart_item TO ode_checkout""")
             db.execute("GRANT INSERT ON quote TO ode_checkout")
+            db.execute("GRANT INSERT(enabled) ON principal TO ode_checkout")
+            db.execute("GRANT INSERT(principal_id) ON customer TO ode_checkout")
+            db.execute("GRANT EXECUTE ON FUNCTION m1_session_parent(text) TO ode_checkout")
+            db.execute("""GRANT INSERT(phone_lookup,challenge_id,verifier,expires_at),
+                          UPDATE(customer_id,challenge_id,verifier,expires_at,failures,failure_window)
+                          ON login_subject TO ode_checkout""")
+            db.execute("GRANT INSERT, UPDATE(window_start,sends) ON login_budget TO ode_checkout")
+            db.execute("GRANT INSERT, UPDATE(revoked_at) ON customer_session TO ode_checkout")
             db.execute("GRANT UPDATE (booked) ON slot TO ode_checkout")
             db.execute("GRANT UPDATE (held) ON lot TO ode_checkout")
             db.execute("GRANT INSERT ON purchase, seller_group, order_line, revision, charge, reservation, tender, allocation, command_result TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
-                   ODE_M1_SYNTHETIC="disposable")
-        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping"] if args.action == "test" else ["m1.fixture"]
+                   ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
+                   ODE_M1_AUTH_KEY=secrets.token_hex(32))
+        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity"] if args.action == "test" else ["m1.fixture"]
         if args.action == "test" and args.match:
             cmd.extend(["-k", args.match])
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)
