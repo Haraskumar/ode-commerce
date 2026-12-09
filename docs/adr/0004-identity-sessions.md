@@ -15,4 +15,6 @@
 
 **Owner approval:** Pending. See the [pilot design](../ARCHITECTURE.md) and [decision register](../DECISIONS.md).
 
+**Scoped exception — D05b:** Haras subsequently chose same-origin web/API, a host-only HttpOnly cookie and Django CSRF for the local customer browser slice. The implementation uses HTTPS, Secure, SameSite=Lax and the existing digest-backed sessions. No new session store, live SMS contract, production domain or native transport is approved. The earlier evidence note describes the preceding in-process slice.
+
 **Local evidence boundary (8 December 2026):** the disposable [customer login harness](../API_SPEC.md#disposable-customer-login-and-session-lifecycle) exercises server-side verification and revocation through an in-process test channel. It neither implements a production web/mobile transport nor approves this ADR. Haras still chooses the web/mobile session transport, internal or managed identity, the real OTP provider and the recovery policy before real-user access.

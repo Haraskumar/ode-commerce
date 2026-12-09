@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from . import identity, shopping
 from .checkout import Denied, first, submit
+from .web_config import DEMO_PHONE
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,15 @@ def quote_detail(request, actor, clock, quote_id):
 def login_challenge(request, _actor, clock):
     local_channel(request)
     data = body(request, "phone", "purpose")
-    return 202, identity.challenge(data["phone"], data["purpose"], request.META.get("REMOTE_ADDR"), clock)
+    # Only this request's fictional delivery, never a mailbox lookup endpoint.
+    display = (getattr(settings, "ODE_BROWSER_DEMO", False) and settings.ODE_DISPLAY_TEST_CODE
+               and request.META.get("ode.demo_browser") is True and data["phone"] == DEMO_PHONE)
+    delivery = identity.LocalMailbox() if display else None
+    result = identity.challenge(data["phone"], data["purpose"], request.META.get("REMOTE_ADDR"), clock,
+                                delivery=delivery)
+    if display:
+        result["fictionalDemoCode"] = delivery.take(DEMO_PHONE, result["challengeId"])
+    return 202, result
 
 
 @api("POST", private=False)

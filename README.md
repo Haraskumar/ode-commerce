@@ -43,4 +43,26 @@ Setup installs hash-pinned Python wheels into the project venv and extracts the 
 
 Each run initializes a **new** data directory under `.tmp/m1-clusters`, a random loopback port and per-run SCRAM credentials. The runner applies the Django migration twice, uses a restricted checkout login, stops PostgreSQL and prints the stopped directory. No database URL or existing cluster is accepted by the runner. Stopped synthetic data directories are retained locally for inspection; remove only a specific stopped disposable directory when no longer needed. Schema rollback for this local fixture is a new empty cluster, not reversing real financial writes.
 
-The demo seeds synthetic stock, requests a fictional phone challenge, reads the code privately from the local mailbox and verifies it. Its in-process session then browses, creates an owned cart, gets a quote and submits COD checkout. Submit (201) and lost-response retry (200) show the same reference and ₹130 due. It verifies one purchase, held unit, reservation and slot booking, reads the owned order, logs out and confirms access is denied (401). No code or session credential is printed. Run just these regressions with `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_identity`. See the [login boundary](docs/API_SPEC.md#disposable-customer-login-and-session-lifecycle): no live SMS, public login, production credentials or real payment. Browser/native transport and production recovery remain open.
+The demo seeds synthetic stock, requests a fictional phone challenge, reads the code privately from the local mailbox and verifies it. Its in-process session then browses, creates an owned cart, gets a quote and submits COD checkout. Submit (201) and lost-response retry (200) show the same reference and ₹130 due. It verifies one purchase, held unit, reservation and slot booking, reads the owned order, logs out and confirms access is denied (401). No code or session credential is printed. Run just these regressions with `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_identity`. See the [login boundary](docs/API_SPEC.md#disposable-customer-login-and-session-lifecycle): no live SMS, public login, production credentials or real payment. The separate local web transport is described below; native transport and production recovery remain open.
+
+## Local customer browser demo (fictional data only)
+
+From the repository root, with 64-bit Python 3.14 and OpenSSL available (the runner also checks Git for Windows' bundled OpenSSL):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\setup-m1.ps1
+.\.venv\Scripts\python.exe -m m1.sandbox browser
+```
+
+Open **https://127.0.0.1:8765/** on the same computer. Each run creates a fresh loopback database and a one-day self-signed TLS certificate; it installs no trusted CA. If your browser warns, compare the certificate's SHA-256 fingerprint with this run's console output before accepting a local exception for this origin. Do not disable certificate checks globally. If browser policy prohibits an exception, use the automated smoke command instead. Only one demo can use port 8765 at a time.
+
+Request the code for the displayed fictional number, enter it, verify, browse and quote, place the ₹130 COD order, retry it, then log out. The page shows the local **fictional** code only; it does not send SMS. The final read must be denied. The checkout clock advances from the in-hours fixture time, not a frozen session lifetime. Press Ctrl+C to stop the server. Restart for a fresh household/stock fixture.
+
+```powershell
+# Run after stopping the interactive demo. Each command owns and stops its cluster.
+.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_web
+.\.venv\Scripts\python.exe -m m1.sandbox test
+.\.venv\Scripts\python.exe -m m1.sandbox browser-smoke
+```
+
+The optional smoke driver uses installed Node (tested with v24) and desktop Chrome or Edge headless, an isolated temporary profile and a trust exception pinned to this run's ephemeral public key. The browser uses real HTTPS and cookies; the Django client tests separately exercise denied cases. Do not expose this demo on a LAN or reuse its certificate, clock, fixed number, mailbox display or settings for production. See the [local browser contract](docs/API_SPEC.md#local-browser-transport).

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ODE Commerce · Local checkout</title>
+  <script src="/demo.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Local customer checkout</h1>
+    <p>Disposable demo only. No SMS is sent and no payment is collected.</p>
+    <section>
+      <h2>Verify the fictional customer</h2>
+      <button type="button" id="send" disabled>Send test code to +1 202 555 0100</button>
+      <p>Fictional demo mailbox: <output id="mailbox">No code requested</output></p>
+      <label>Verification code <input id="code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+      <button type="button" id="verify" disabled>Verify code</button>
+    </section>
+    <section>
+      <h2>Own-stock COD order</h2>
+      <button type="button" id="quote" disabled>Browse and quote one pack</button>
+      <p><output id="bill">No quote</output></p>
+      <button type="button" id="submit" disabled>Place order</button>
+      <button type="button" id="retry" disabled>Retry same checkout</button>
+      <button type="button" id="logout" disabled>Log out and check order access</button>
+    </section>
+    <p role="status" id="status">Starting…</p>
+  </main>
+</body>
+</html>

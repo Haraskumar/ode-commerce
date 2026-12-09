@@ -22,6 +22,11 @@ LOGIN_MAX_ATTEMPTS = 3
 LOGIN_PHONE_SENDS = 4
 LOGIN_SOURCE_SENDS = 40
 LOGIN_GLOBAL_SENDS = 200
+ODE_BROWSER_DEMO = ODE_DISPOSABLE and os.environ.get("ODE_BROWSER_MODE") == "loopback_tls"
+ODE_DISPLAY_TEST_CODE = ODE_BROWSER_DEMO and os.environ.get("ODE_DISPLAY_TEST_CODE") == "fictional_only"
+if ODE_BROWSER_DEMO:
+    from .web_config import WEB_SETTINGS
+    globals().update(WEB_SETTINGS)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 4096
 # Fixture policy, not a production abuse threshold.
 M1_COD_CAP = 2

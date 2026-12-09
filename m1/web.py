@@ -1,0 +1,104 @@
+"""Loopback HTTPS transport around the existing customer commands; no new auth authority."""
+from pathlib import Path
+
+from django.conf import settings
+from django.core.exceptions import DisallowedHost
+from django.http import HttpResponse, JsonResponse
+from django.middleware.csrf import get_token, rotate_token
+from django.urls import path
+from django.utils.cache import patch_vary_headers
+from django.views.decorators.http import require_GET
+
+from . import identity, urls
+from .web_config import AUTHORITY, COOKIE, ORIGIN
+
+ASSETS = Path(__file__).with_name("web_assets")
+
+
+def csrf_failure(request, reason=""):
+    return JsonResponse({"error": "csrf_denied"}, status=403)
+
+
+class LoopbackBoundary:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        try:
+            permitted = (settings.ODE_BROWSER_DEMO and identity.local_enabled()
+                         and not settings.M1_ALLOW_SYNTHETIC_ACTOR and request.is_secure()
+                         and request.get_host() == AUTHORITY and request.META.get("REMOTE_ADDR") == "127.0.0.1")
+        except DisallowedHost:
+            permitted = False
+        if not permitted:
+            response = JsonResponse({"error": "not_found"}, status=404)
+        elif request.headers.get("Origin", ORIGIN) != ORIGIN:
+            response = JsonResponse({"error": "origin_denied"}, status=403)
+        else:
+            response = self.get_response(request)
+        response["Cache-Control"] = "no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["X-Frame-Options"] = "DENY"
+        response["Referrer-Policy"] = "same-origin"
+        response["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'none'"
+        )
+        patch_vary_headers(response, ["Cookie"])
+        return response
+
+
+class CustomerCookie:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        # Never select a user from another authentication scheme on this listener.
+        if "Authorization" in request.headers or "ode.synthetic_actor" in request.META or "ode.local_session" in request.META:
+            return JsonResponse({"error": "unsupported_auth"}, status=401)
+        token = request.COOKIES.get(COOKIE)
+        initial = identity.SessionGrant(token) if token else None
+        channel = urls.LocalSessionChannel(initial)
+        request.META["ode.local_session"] = channel
+        request.META["ode.demo_browser"] = True
+        response = self.get_response(request)
+        if response.status_code == 200 and channel.grant is not initial:
+            rotate_token(request)
+            grant = channel.grant
+            response.set_cookie(COOKIE, grant.token if grant else "",
+                                max_age=settings.LOGIN_SESSION_SECONDS if grant else 0,
+                                path="/", secure=True, httponly=True, samesite="Lax")
+        return response
+
+
+@require_GET
+def bootstrap(request):
+    # Masked CSRF token only. The CSRF secret and session cookie are HttpOnly.
+    return JsonResponse({"csrfToken": get_token(request)})
+
+
+@require_GET
+def page(request):
+    return HttpResponse((ASSETS / "index.html").read_text(encoding="utf8"), content_type="text/html; charset=utf-8")
+
+
+@require_GET
+def script(request):
+    return HttpResponse((ASSETS / "demo.js").read_text(encoding="utf8"), content_type="text/javascript; charset=utf-8")
+
+
+@require_GET
+def demo_site(request):
+    site = getattr(settings, "ODE_DEMO_SITE", None)
+    if not site:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse({"siteId": site})
+
+
+urlpatterns = [
+    path("", page),
+    path("demo.js", script),
+    path("demo/site", demo_site),
+    path("v1/auth/csrf", bootstrap),
+    *urls.urlpatterns,
+]

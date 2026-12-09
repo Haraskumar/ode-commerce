@@ -17,7 +17,7 @@ PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("test", "demo"))
+    parser.add_argument("action", choices=("test", "demo", "browser", "browser-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -81,7 +81,12 @@ def main():
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
-        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity"] if args.action == "test" else ["m1.fixture"]
+        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web"] if args.action == "test" else ["m1.fixture"]
+        if args.action in ("browser", "browser-smoke"):
+            env.update(ODE_BROWSER_MODE="loopback_tls", ODE_DISPLAY_TEST_CODE="fictional_only")
+            cmd = ["m1.browser_demo"]
+            if args.action == "browser-smoke":
+                cmd.append("--smoke")
         if args.action == "test" and args.match:
             cmd.extend(["-k", args.match])
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)

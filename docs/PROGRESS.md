@@ -11,5 +11,9 @@
 
 2026-12-08 — Local identity review corrections: parent-first session lock, irreversible revocation timestamp, missing-peer rejection and committed disabled-code cleanup. [Focused and full regression evidence](TESTING.md#customer-identity-local-runs). No change to provider, credential transport, recovery policy or release status.
 
+2026-12-08 — D05b local browser transport: same-origin HTTPS, host-only session cookie, Django CSRF and explicitly fictional OTP display. [Verification](TESTING.md#local-browser-cookie-and-csrf-evidence-8-december-2026): 4/4 focused, 52/52 full suite, real desktop Chrome checkout/replay/logout. No migration, live integration or production approval.
+
+2026-12-09 — D05b review follow-up: unseeded demo site and unsupported-header handling corrected; middleware race and real-browser CSRF/cookie-deletion regressions added. Focused 9/9, full 57/57 and Chrome demo passed. [Evidence](TESTING.md#local-browser-cookie-and-csrf-evidence-8-december-2026). No production scope change.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.
