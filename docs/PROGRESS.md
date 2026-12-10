@@ -15,5 +15,9 @@
 
 2026-12-09 — D05b review follow-up: unseeded demo site and unsupported-header handling corrected; middleware race and real-browser CSRF/cookie-deletion regressions added. Focused 9/9, full 57/57 and Chrome demo passed. [Evidence](TESTING.md#local-browser-cookie-and-csrf-evidence-8-december-2026). No production scope change.
 
+2026-12-09 — M2 synthetic own-stock COD assignment, bin pick, pack/hold and customer cancellation implemented. Focused 8/8, combined 65/65; replayed demo issued stock once. [Evidence](TESTING.md#m2-synthetic-packing-evidence-9-december-2026). Independent review pending; no production staff access or release authorization.
+
+2026-12-10 — M2 review follow-up: selective expiry inspection with item-level audit links, shared detail locks and race/authority regressions. Focused 15/15, full 72/72; packing demo and real customer Chrome smoke passed on fresh clusters through 0008. Ready for independent local recheck; no release approval.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

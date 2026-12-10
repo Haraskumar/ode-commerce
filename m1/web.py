@@ -54,7 +54,8 @@ class CustomerCookie:
 
     def __call__(self, request):
         # Never select a user from another authentication scheme on this listener.
-        if "Authorization" in request.headers or "ode.synthetic_actor" in request.META or "ode.local_session" in request.META:
+        if ("Authorization" in request.headers or "ode.synthetic_actor" in request.META
+                or "ode.staff_actor" in request.META or "ode.local_session" in request.META):
             return JsonResponse({"error": "unsupported_auth"}, status=401)
         token = request.COOKIES.get(COOKIE)
         initial = identity.SessionGrant(token) if token else None

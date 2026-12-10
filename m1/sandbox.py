@@ -17,7 +17,7 @@ PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("test", "demo", "browser", "browser-smoke"))
+    parser.add_argument("action", choices=("test", "demo", "packing-demo", "browser", "browser-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -78,10 +78,20 @@ def main():
             db.execute("GRANT UPDATE (booked) ON slot TO ode_checkout")
             db.execute("GRANT UPDATE (held) ON lot TO ode_checkout")
             db.execute("GRANT INSERT ON purchase, seller_group, order_line, revision, charge, reservation, tender, allocation, command_result TO ode_checkout")
+            db.execute("GRANT EXECUTE ON FUNCTION m2_live_grants(uuid,text),m2_settle_holds(uuid,boolean,uuid,timestamptz) TO ode_checkout")
+            db.execute("GRANT UPDATE(state,fulfilment_version) ON purchase TO ode_checkout")
+            db.execute("GRANT UPDATE(disposition,bin_ref) ON reservation TO ode_checkout")
+            db.execute("GRANT UPDATE(state) ON tender TO ode_checkout")
+            db.execute("GRANT INSERT, UPDATE(packer_id,phase,hold_reason,checked_at,checked_by,checklist) ON packing TO ode_checkout")
+            db.execute("GRANT INSERT ON packing_event TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
-        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web"] if args.action == "test" else ["m1.fixture"]
+        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo") else "disabled"
+        cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
+               "m1.test_packing"] if args.action == "test" else ["m1.fixture"]
+        if args.action == "packing-demo":
+            cmd = ["m1.packing_fixture"]
         if args.action in ("browser", "browser-smoke"):
             env.update(ODE_BROWSER_MODE="loopback_tls", ODE_DISPLAY_TEST_CODE="fictional_only")
             cmd = ["m1.browser_demo"]

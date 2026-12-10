@@ -12,7 +12,7 @@ from django.http import JsonResponse
 from django.urls import path
 from django.utils import timezone
 
-from . import identity, shopping
+from . import identity, packing, shopping
 from .checkout import Denied, first, submit
 from .web_config import DEMO_PHONE
 
@@ -20,6 +20,11 @@ from .web_config import DEMO_PHONE
 @dataclass(frozen=True)
 class SyntheticActor:
     principal_id: UUID
+
+
+@dataclass(frozen=True)
+class SyntheticStaff:
+    principal_id: UUID  # Role, site and assignment are always read from PostgreSQL.
 
 
 @dataclass(repr=False)
@@ -45,7 +50,7 @@ def unique_fields(pairs):
     return result
 
 
-def api(*methods, private=True, query=False, failure="request_failed"):
+def api(*methods, private=True, query=False, failure="request_failed", staff=False):
     def decorate(view):
         @wraps(view)
         def handle(request, **path_params):
@@ -56,6 +61,12 @@ def api(*methods, private=True, query=False, failure="request_failed"):
                              and isinstance(actor, SyntheticActor) and channel is None)
             session_request = (identity.local_enabled() and actor is None
                                and isinstance(channel, LocalSessionChannel) and channel.grant is not None)
+            if staff:
+                supplied = request.META.get("ode.staff_actor")
+                fixture_actor = (getattr(settings, "M2_ALLOW_SYNTHETIC_STAFF", False)
+                                 and not getattr(settings, "ODE_BROWSER_DEMO", False)
+                                 and actor is None and channel is None and isinstance(supplied, SyntheticStaff))
+                actor, session_request = supplied, False
             if not getattr(settings, "ODE_DISPOSABLE", False) or (private and not (fixture_actor or session_request)):
                 return JsonResponse({"error": "unauthenticated"}, status=401)
             if request.method not in methods:
@@ -106,11 +117,16 @@ def positive_int(value):
     return value
 
 
-@api("POST", failure="checkout_failed")
-def checkout(request, actor, clock):
+def command_key(request):
     key = request.headers.get("Idempotency-Key", "")
     if "," in key or not re.fullmatch(r"[!-~]{1,128}", key):
         raise ValueError("bad header")
+    return key
+
+
+@api("POST", failure="checkout_failed")
+def checkout(request, actor, clock):
+    key = command_key(request)
     data = body(request, "quoteId", "cartVersion", "method")
     if data["method"] != "cod":
         raise ValueError("bad method")
@@ -245,16 +261,69 @@ def sign_out(request, _actor, clock):
 def order_detail(request, actor, clock, order_id):
     with connection.cursor() as cur:
         owner = shopping.customer(cur, actor)
-        order = first(cur, """SELECT p.state,r.response FROM purchase p
+        order = first(cur, """SELECT p.state,p.fulfilment_version,r.response,k.phase FROM purchase p
                               JOIN command_result r ON r.order_id=p.id
+                              LEFT JOIN packing k ON k.order_id=p.id
                               WHERE p.id=%s AND p.customer_id=%s""",
                       (identifier(order_id), owner["id"]))
         if not order:
             raise Denied(404, "not_found")
-        return 200, {**json.loads(order["response"]), "state": order["state"]}
+        result = {**json.loads(order["response"]), "state": order["state"]}
+        if order["fulfilment_version"] > 1:
+            result["version"] = order["fulfilment_version"]
+        if order["phase"] == "hold":
+            result["notice"] = "Packing paused. Staff will call about the affected items."
+        if order["state"] == "cancelled":
+            result.update(payment="not_due",feePaise=0,payablePaise=0)
+        return 200, result
+
+
+@api("GET", staff=True, query=True)
+def packing_read(request, actor, clock, role, order_id=None):
+    params = query_fields(request, set() if order_id else {"after"})
+    if order_id:
+        return 200, packing.detail(actor, role, identifier(order_id))
+    after = identifier(params["after"]) if "after" in params else None
+    return 200, packing.queue(actor, role, after)
+
+
+@api("POST", staff=True)
+def packing_write(request, actor, clock, order_id, operation):
+    fields = {"assign":{"packerId"}, "pick":{"reservationId","binRef"},
+              "hold":{"reservationId","reason"}, "complete":packing.CHECKS}
+    data = body(request, "expectedVersion", *fields[operation])
+    positive_int(data["expectedVersion"])
+    for field in ("packerId","reservationId"):
+        if field in data:
+            data[field] = identifier(data[field])
+    if operation=="pick" and (not isinstance(data["binRef"],str)
+                              or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}",data["binRef"])):
+        raise ValueError("invalid bin")
+    if operation=="hold" and data["reason"] not in ("shortage","damaged","expired"):
+        raise ValueError("invalid exception")
+    if operation=="complete" and any(type(data[k]) is not bool for k in packing.CHECKS):
+        raise ValueError("invalid checklist")
+    role = "manager" if operation=="assign" else "packer"
+    result = packing.command(actor,role,identifier(order_id),operation,command_key(request),data,clock)
+    return (409 if "error" in result else 200), result
+
+
+@api("POST")
+def cancel_order(request, actor, clock, order_id):
+    data = body(request, "expectedVersion")
+    positive_int(data["expectedVersion"])
+    return 200, packing.command(actor,"customer",identifier(order_id),"cancel",command_key(request),data,clock)
 
 
 urlpatterns = [
+    path("v1/staff/packing/orders", packing_read, {"role":"manager"}),
+    path("v1/staff/packing/orders/<str:order_id>", packing_read, {"role":"manager"}),
+    path("v1/staff/packing/orders/<str:order_id>/assign", packing_write, {"operation":"assign"}),
+    path("v1/staff/packing/tasks", packing_read, {"role":"packer"}),
+    path("v1/staff/packing/tasks/<str:order_id>", packing_read, {"role":"packer"}),
+    *[path("v1/staff/packing/tasks/<str:order_id>/"+op, packing_write, {"operation":op})
+      for op in ("pick","hold","complete")],
+    path("v1/orders/<str:order_id>/cancel", cancel_order),
     path("v1/auth/customer/challenges", login_challenge),
     path("v1/auth/customer/verify", login_verify),
     path("v1/auth/logout", sign_out),

@@ -12,6 +12,7 @@ TIME_ZONE = "Asia/Kolkata"
 MIDDLEWARE = []
 ODE_DISPOSABLE = os.environ.get("ODE_M1_SYNTHETIC") == "disposable"
 M1_ALLOW_SYNTHETIC_ACTOR = ODE_DISPOSABLE
+M2_ALLOW_SYNTHETIC_STAFF = ODE_DISPOSABLE and os.environ.get("ODE_M2_STAFF") == "fixture"
 CUSTOMER_AUTH_MODE = os.environ.get("ODE_M1_AUTH_MODE", "disabled")
 LOCAL_LOGIN_KEY = os.environ.get("ODE_M1_AUTH_KEY") if ODE_DISPOSABLE else None
 # Deterministic test thresholds, not operating policy or provider settings.
