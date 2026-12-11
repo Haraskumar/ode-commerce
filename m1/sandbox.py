@@ -17,7 +17,7 @@ PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("test", "demo", "packing-demo", "browser", "browser-smoke"))
+    parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade", "browser", "browser-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -55,12 +55,19 @@ def main():
         env.update(ODE_M1_ROLE="ode_fixture", ODE_M1_PASSWORD=admin, ODE_M1_PORT=str(port),
                    DJANGO_SETTINGS_MODULE="m1.settings")
         migrate = [sys.executable, "-m", "django", "migrate", "--noinput"]
+        if args.action == "delivery-upgrade":
+            env.update(ODE_M1_FIXTURE_PASSWORD=admin, ODE_M1_SYNTHETIC="disposable",
+                       ODE_M1_AUTH_MODE="local_test", ODE_M1_AUTH_KEY=secrets.token_hex(32),
+                       ODE_M2_STAFF="fixture")
+            subprocess.run([sys.executable,"-m","m1.delivery_upgrade"], cwd=ROOT,env=env,check=True)
+            return
         for _ in range(2):
             subprocess.run(migrate, cwd=ROOT, env=env, check=True)
         with psycopg.connect(host="127.0.0.1", port=port, user="ode_fixture", password=admin,
                              dbname="ode_m1_test") as db:
             db.execute("GRANT USAGE ON SCHEMA public TO ode_checkout")
             db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
+            db.execute("REVOKE SELECT ON delivery_stop FROM ode_checkout")
             db.execute("""GRANT EXECUTE ON FUNCTION m1_checkout_customer(uuid),
                           m1_checkout_slot(uuid,uuid), m1_checkout_items(uuid) TO ode_checkout""")
             db.execute("GRANT INSERT (customer_id, site_id, version), UPDATE (consumed, version) ON cart TO ode_checkout")
@@ -84,12 +91,17 @@ def main():
             db.execute("GRANT UPDATE(state) ON tender TO ode_checkout")
             db.execute("GRANT INSERT, UPDATE(packer_id,phase,hold_reason,checked_at,checked_by,checklist) ON packing TO ode_checkout")
             db.execute("GRANT INSERT ON packing_event TO ode_checkout")
+            db.execute("""GRANT INSERT, UPDATE(rider_id,holder_id,phase,delivered_at,proof_id,proof_nonce,
+                       proof_expires,window_start,wrong_attempts,issues) ON delivery_task TO ode_checkout""")
+            db.execute("GRANT INSERT ON cod_collection,cash_ack,delivery_event TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
-        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo") else "disabled"
+        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
-               "m1.test_packing"] if args.action == "test" else ["m1.fixture"]
+               "m1.test_packing", "m1.test_delivery"] if args.action == "test" else ["m1.fixture"]
+        if args.action == "delivery-demo":
+            cmd = ["m1.delivery_fixture"]
         if args.action == "packing-demo":
             cmd = ["m1.packing_fixture"]
         if args.action in ("browser", "browser-smoke"):

@@ -1,6 +1,22 @@
 # From planning to the Ode pilot
 
-The [README](../README.md) describes a planning repository. The [progress entry](PROGRESS.md) records preparation of the starter; the [backlog](BACKLOG.md) breaks out G0–G2. Neither a prepared document nor a Git repository proves approval, implementation, provider readiness or release. The [architecture](ARCHITECTURE.md) is proposed; no stack, schema, endpoints or deployment are approved. The gates below specify future evidence, not completed work or calendar estimates.
+The [README](../README.md) describes the runnable disposable Django/PostgreSQL harness. D05a and D05b cover the **local** backend/browser choices; the [architecture](ARCHITECTURE.md) is not blanket production approval. The exit criteria below remain the destination. Use the following status snapshot and [progress/evidence log](PROGRESS.md) rather than interpreting a prepared design or passing synthetic test as a launched service.
+
+### Status at local HEAD cc7c0eb plus the M3 working tree (11 December 2026)
+
+| Gate | Implemented / tested / reviewed / committed evidence | Still needed |
+|---|---|---|
+| G0 · baseline | PRD baseline, decisions and reviewed local design in history, including 0fc8d84. | Household/shop discovery and final operating inputs not evidenced here. |
+| G1 · design | Scoped local backend and browser choices recorded; subsequent reviewed slices below. | Production stack/distribution, OTP/payment providers and commercial terms remain open. |
+| G2 · foundation | Disposable migration runner and checkout in 0fc8d84; reviewed local identity/session in 049d4cc and browser transport in 63fb88e. PostgreSQL and local browser evidence in [TESTING](TESTING.md). | Live customer identity/recovery, staff MFA/grant administration, environments/CI and deployment are not established by these commits. |
+| G3 · cart | Reviewed synthetic own-stock catalogue/cart/server quote in 9c41677, tested against checkout. | Production stock administration, service configuration, persistent anonymous carts/verified binding and complete localized UX. |
+| G4 · first COD journey | M1 checkout and M2 packing/cancellation reviewed, tested and committed (0fc8d84, cc7c0eb). M3 rider/proof/cash close and independent-assessment corrections are in the **uncommitted working tree**; see [M3 evidence](TESTING.md#m3-local-delivery-and-cash-evidence). Targeted recheck pending. | Real staff login, operational custody/inspection, cash exceptions and formal shift-close rehearsal. |
+| G5 · partners/money | M4 partner fulfilment and M5 electronic payments/refunds/settlement: designs only; no verified provider integration or completion claim. | D02/D02a/D05/D08, partner contracts, sandbox evidence and published remedy procedures. |
+| G6 · launch surfaces | Synthetic browser test page only, not a finished website or installable customer app. | Complete both surfaces, staff portals, notifications, recommendations and reporting. |
+| G7 · readiness | No production/staging restore, independent release sign-off or live credentials claimed. | Recovery objectives/retention, drills, operational approvals. |
+| G8 / G8a · first household / expansion | Neither pilot activation nor whole-Ode coverage evidenced. | First household, capacity and verified zones, authorization and actual pilot observations. |
+
+**Previously implicit PRD work, now assigned explicitly:** G3 owns catalogue import, shelf/batch adjustments and flexible-slot feasibility (PRD §§2,7); G4 owns rider duty/acknowledgement, failed-delivery return-to-godown and close differences; G5 owns shortage-call consent/revised tender, credit scope and inspection/disposition; G6 owns saved addresses, privacy/deletion requests, product requests, reorder at current terms, coupon redemption, complaints and cohort maturity reporting. G7 verifies retention/deletion after restore. These mappings do not mark the features done. PRD §1 longer-term features remain outside pilot gates.
 
 | Gate | Deliverable | Depends on | Observable exit |
 |---|---|---|---|

@@ -45,6 +45,10 @@ Each run initializes a **new** data directory under `.tmp/m1-clusters`, a random
 
 The demo seeds synthetic stock, requests a fictional phone challenge, reads the code privately from the local mailbox and verifies it. Its in-process session then browses, creates an owned cart, gets a quote and submits COD checkout. Submit (201) and lost-response retry (200) show the same reference and ₹130 due. It verifies one purchase, held unit, reservation and slot booking, reads the owned order, logs out and confirms access is denied (401). No code or session credential is printed. Run just these regressions with `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_identity`. See the [login boundary](docs/API_SPEC.md#disposable-customer-login-and-session-lifecycle): no live SMS, public login, production credentials or real payment. The separate local web transport is described below; native transport and production recovery remain open.
 
+## Local staff delivery and cash demo
+
+After setup, run `.\.venv\Scripts\python.exe -m m1.sandbox delivery-demo`. It logs in a fictional customer, checks out and packs an own-stock order, transfers custody between assigned riders, records cash, fails proof, then reattempts and reconciles a short manager handover. Expected: 13000 paise collected, 12000 received, 1000 still held. Staff are in-process fixtures, not browser logins. See the [delivery contract](docs/API_SPEC.md#m3-packed-godown-order-to-rider-cash-reconciliation).
+
 ## Local customer browser demo (fictional data only)
 
 From the repository root, with 64-bit Python 3.14 and OpenSSL available (the runner also checks Git for Windows' bundled OpenSSL):

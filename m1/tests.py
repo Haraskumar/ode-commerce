@@ -460,6 +460,19 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(calls[winner]().status_code, 200)
         self.assertEqual(calls[1-winner]().json(), {"error":"active_order_limit"})
         self.assert_state(2,b)
-        update("UPDATE purchase SET state='delivered' WHERE id=%s", results[winner].json()["orderId"])
+        # Free the allowance through the real cancellation boundary. A bare
+        # UPDATE to 'delivered' is no longer a valid synthetic shortcut.
+        order = results[winner].json()["orderId"]
+        cancelled = Client().post(f"/v1/orders/{order}/cancel", {"expectedVersion":1},
+                                  content_type="application/json", HTTP_IDEMPOTENCY_KEY="cap-release",
+                                  **{"ode.synthetic_actor":SyntheticActor(b.actor), "ode.clock":lambda:NOW})
+        self.assertEqual(cancelled.status_code,200)
         self.assertEqual(calls[1-winner]().status_code, 201)
-        self.assert_state(3,b)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT state FROM purchase WHERE slot_id=%s ORDER BY state",
+                                        (b.slot,)).fetchall(), [("cancelled",),("received",),("received",)])
+            self.assertEqual(db.execute("SELECT held FROM lot WHERE id=%s",(b.lot,)).fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT booked FROM slot WHERE id=%s",(b.slot,)).fetchone()[0],2)
+            self.assertEqual(db.execute("""SELECT disposition FROM reservation WHERE lot_id=%s
+                                          ORDER BY disposition""",(b.lot,)).fetchall(),
+                             [("held",),("held",),("released",)])

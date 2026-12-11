@@ -11,8 +11,9 @@ from django.db import DatabaseError, InterfaceError, OperationalError, connectio
 from django.http import JsonResponse
 from django.urls import path
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 
-from . import identity, packing, shopping
+from . import delivery, identity, packing, shopping
 from .checkout import Denied, first, submit
 from .web_config import DEMO_PHONE
 
@@ -261,9 +262,12 @@ def sign_out(request, _actor, clock):
 def order_detail(request, actor, clock, order_id):
     with connection.cursor() as cur:
         owner = shopping.customer(cur, actor)
-        order = first(cur, """SELECT p.state,p.fulfilment_version,r.response,k.phase FROM purchase p
+        order = first(cur, """SELECT p.state,p.fulfilment_version,r.response,k.phase,d.phase AS delivery_phase,d.delivered_at,
+                              (SELECT coalesce(sum(c.amount_paise),0) FROM cod_collection c WHERE c.order_id=p.id) AS cash
+                              FROM purchase p
                               JOIN command_result r ON r.order_id=p.id
                               LEFT JOIN packing k ON k.order_id=p.id
+                              LEFT JOIN delivery_task d ON d.order_id=p.id
                               WHERE p.id=%s AND p.customer_id=%s""",
                       (identifier(order_id), owner["id"]))
         if not order:
@@ -275,6 +279,16 @@ def order_detail(request, actor, clock, order_id):
             result["notice"] = "Packing paused. Staff will call about the affected items."
         if order["state"] == "cancelled":
             result.update(payment="not_due",feePaise=0,payablePaise=0)
+        if order["delivery_phase"]:
+            cash = int(order["cash"])
+            result.update(deliveryTask=order["delivery_phase"],cashCollectedPaise=cash,
+                          outstandingPaise=result["payablePaise"]-cash)
+            if cash:
+                result["payment"] = "collected" if not result["outstandingPaise"] else "partially_collected"
+            if order["delivered_at"]:
+                result["deliveredAt"] = order["delivered_at"]
+            if order["delivery_phase"]=="failed":
+                result["notice"] = "Delivery attempt unsuccessful. The manager will arrange follow-up."
         return 200, result
 
 
@@ -315,7 +329,70 @@ def cancel_order(request, actor, clock, order_id):
     return 200, packing.command(actor,"customer",identifier(order_id),"cancel",command_key(request),data,clock)
 
 
+@never_cache
+@api("GET", staff=True, query=True)
+def delivery_read(request, actor, clock, role, order_id=None, history=False, cash=False):
+    params = query_fields(request, set() if order_id else {"after"})
+    if order_id:
+        read = delivery.cash_view if cash else delivery.detail
+        return 200, read(actor,role,identifier(order_id))
+    after = identifier(params["after"]) if "after" in params else None
+    if cash:
+        return 200, delivery.cash_queue(actor,role,after)
+    return 200, delivery.queue(actor,role,after,history)
+
+
+@api("POST", staff=True)
+def delivery_write(request, actor, clock, order_id, role, operation):
+    fields = {"assign":["riderId"], "pickup":["fromRiderId","received"], "fail":["reason"],
+              "collect":["amountPaise","collectionRef"], "deliver":["proofId","code"], "reattempt":[],
+              "handover":["actualPaise","collectionRef","handoverRef"]}
+    data = body(request,"expectedVersion",*fields[operation])
+    positive_int(data["expectedVersion"])
+    for field in ("riderId","proofId","collectionRef","handoverRef","fromRiderId"):
+        if field in data and not (field=="fromRiderId" and data[field] is None):
+            data[field] = identifier(data[field])
+    if operation=="pickup" and data["received"] is not True:
+        raise ValueError("physical receipt required")
+    if operation=="fail" and data["reason"] not in ("customer_unavailable","customer_refused","payment_unavailable"):
+        raise ValueError("unsupported reason")
+    if operation=="deliver" and (not isinstance(data["code"],str) or not re.fullmatch(r"[0-9]{6}",data["code"])):
+        raise ValueError("invalid proof")
+    for field, minimum in (("actualPaise",0),("amountPaise",1)):
+        if field in data and (type(data[field]) is not int or not minimum<=data[field]<2**63):
+            raise ValueError("invalid amount")
+    return delivery.command(actor,role,identifier(order_id),operation,command_key(request),data,clock)
+
+
+@never_cache
+@api("GET","POST")
+def customer_delivery_code(request, actor, clock, order_id):
+    # The code is customer-visible only through a verified local session (including browser cookie).
+    if not isinstance(request.META.get("ode.local_session"), LocalSessionChannel):
+        raise Denied(401,"unauthenticated")
+    order_id = identifier(order_id)
+    if request.method=="GET":
+        return delivery.own_code(actor,order_id,clock)
+    data = body(request,"expectedVersion")
+    positive_int(data["expectedVersion"])
+    return delivery.command(actor,"customer",order_id,"reissue",command_key(request),data,clock)
+
+
 urlpatterns = [
+    path("v1/orders/<str:order_id>/delivery-code",customer_delivery_code),
+    path("v1/staff/delivery/orders",delivery_read,{"role":"manager"}),
+    path("v1/staff/delivery/tasks",delivery_read,{"role":"rider"}),
+    path("v1/staff/delivery/history",delivery_read,{"role":"rider","history":True}),
+    *[path("v1/staff/delivery/"+group+"/cash",delivery_read,{"role":role,"cash":True})
+      for group,role in (("orders","manager"),("tasks","rider"))],
+    *[path("v1/staff/delivery/"+group+"/<str:order_id>",delivery_read,{"role":role})
+      for group,role in (("orders","manager"),("tasks","rider"))],
+    *[path("v1/staff/delivery/"+group+"/<str:order_id>/cash",delivery_read,{"role":role,"cash":True})
+      for group,role in (("orders","manager"),("tasks","rider"))],
+    *[path("v1/staff/delivery/orders/<str:order_id>/"+op,delivery_write,{"role":"manager","operation":op})
+      for op in ("assign","reattempt","handover")],
+    *[path("v1/staff/delivery/tasks/<str:order_id>/"+op,delivery_write,{"role":"rider","operation":op})
+      for op in ("pickup","collect","deliver","fail")],
     path("v1/staff/packing/orders", packing_read, {"role":"manager"}),
     path("v1/staff/packing/orders/<str:order_id>", packing_read, {"role":"manager"}),
     path("v1/staff/packing/orders/<str:order_id>/assign", packing_write, {"operation":"assign"}),
