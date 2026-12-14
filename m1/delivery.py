@@ -14,13 +14,11 @@ from .packing import grants, visibility
 
 VIEW = """
     SELECT p.id,p.state,p.fulfilment_version,q.site_id,q.zone_id,q.locality,
-           d.rider_id,d.holder_id,d.phase,d.delivered_at,t.expected_paise
-    FROM purchase p JOIN quote q ON q.id=p.quote_id JOIN packing k ON k.order_id=p.id
-    JOIN tender t ON t.order_id=p.id JOIN site site ON site.id=q.site_id
-    JOIN seller seller ON seller.id=site.seller_id AND seller.own_stock
-    LEFT JOIN delivery_task d ON d.order_id=p.id
-    WHERE k.phase='complete' AND t.method='cod' AND p.state IN ('packed','dispatched','delivered')
-      AND NOT EXISTS (SELECT 1 FROM seller_group g WHERE g.order_id=p.id AND g.seller_id<>seller.id)
+           d.rider_id,d.holder_id,d.phase,d.delivered_at,t.expected_paise,
+           origin.shop_id,origin.pickup_label,origin.offer_id,origin.product_label,origin.pack_label
+    FROM purchase p JOIN quote q ON q.id=p.quote_id JOIN m4_dispatch_origin origin ON origin.order_id=p.id
+    JOIN tender t ON t.order_id=p.id LEFT JOIN delivery_task d ON d.order_id=p.id
+    WHERE t.method='cod' AND p.state IN ('packed','dispatched','delivered')
 """
 
 
@@ -78,7 +76,13 @@ def detail(actor, role, order_id):
             result.update(siteId=o["site_id"],assignedRider=o["rider_id"],packageHolder=o["holder_id"],
                           outstandingPaise=outstanding(cur,o))
         elif o["phase"]=="assigned":
-            result.update(pickupSite=o["site_id"],fromRiderId=o["holder_id"])
+            if o.get("shop_id") and o["holder_id"] is None:
+                result.update(pickupSellerId=o["shop_id"], pickupShop=o["pickup_label"], offerId=o["offer_id"],
+                              name=o["product_label"], pack=o["pack_label"], quantity=1)
+            else:
+                result.update(fromRiderId=o["holder_id"])
+                if not o.get("shop_id"):
+                    result["pickupSite"] = o["site_id"]
         elif o["phase"]=="in_transit":
             stop = first(cur,"SELECT * FROM m3_delivery_stop(%s,%s)",(order_id,actor))
             result.update(locality=o["locality"],outstandingPaise=outstanding(cur,o))
@@ -119,9 +123,17 @@ def assign(cur,o,target,now):
         raise Denied(404,"rider_not_available")
     if str(o["rider_id"])==target:
         raise Denied(409,"already_assigned")
+    if o.get("shop_id") and o["holder_id"] is None and first(cur,"""SELECT h.rider_id FROM shop_release h
+            JOIN m4_current_assignment a ON a.order_id=h.order_id AND a.version=h.assignment_version
+            WHERE h.order_id=%s""",(o["id"],)):
+        raise Denied(409,"shop_receipt_pending")
     if o["rider_id"] is None:
-        cur.execute("""INSERT INTO delivery_task(order_id,rider_id,phase,window_start)
-                       VALUES (%s,%s,'assigned',%s)""",(o["id"],target,now))
+        if o.get("shop_id"):
+            cur.execute("""INSERT INTO delivery_task(order_id,shop_order_id,rider_id,phase,window_start)
+                           VALUES (%s,%s,%s,'assigned',%s)""",(o["id"],o["id"],target,now))
+        else:
+            cur.execute("""INSERT INTO delivery_task(order_id,rider_id,phase,window_start)
+                           VALUES (%s,%s,'assigned',%s)""",(o["id"],target,now))
         code_update(cur,o["id"],now)
         return "assigned"
     # Changing assignment never moves goods or transfers the old rider's cash.
@@ -154,9 +166,20 @@ def reissue(cur,o,now):
 
 
 def pickup(cur,o,actor,data):
-    if o["phase"]!="assigned" or data["fromRiderId"] != (str(o["holder_id"]) if o["holder_id"] else None):
+    initial_shop = o.get("shop_id") is not None and o["holder_id"] is None
+    if initial_shop != ("offerId" in data):
+        raise Denied(409,"pickup_route_mismatch")
+    if initial_shop:
+        released = first(cur,"""SELECT h.offer_id FROM shop_release h JOIN m4_current_assignment a
+            ON a.order_id=h.order_id AND a.version=h.assignment_version
+            WHERE h.order_id=%s AND h.rider_id=%s""",(o["id"],actor))
+        if not released or str(released["offer_id"]) != data["offerId"]:
+            raise Denied(409,"shop_handover_required")
+    if o["phase"]!="assigned" or data.get("fromRiderId") != (str(o["holder_id"]) if o["holder_id"] else None):
         raise Denied(409,"custody_mismatch")
     cur.execute("UPDATE delivery_task SET holder_id=%s,phase='in_transit' WHERE order_id=%s",(actor,o["id"]))
+    if initial_shop:
+        return "shop_pickup"
     return "physical_transfer" if o["holder_id"] else "godown_pickup"
 
 
@@ -298,7 +321,7 @@ def command(actor,role,order_id,op,key,data,clock):
         state = o["state"]
         if op=="assign":
             result = assign(cur,o,data["riderId"],now)
-        elif op=="pickup":
+        elif op in ("pickup","shop-pickup"):
             result = pickup(cur,o,actor,data)
             state = "dispatched"
         elif op=="reissue":

@@ -1,9 +1,11 @@
-"""Own-stock shopping for one selected service site; no guest identity or stock holds here."""
+"""Site-scoped immediate shopping. Browsing and cart edits never commit stock."""
 import json
 from datetime import timedelta
 
 from django.db import connection, transaction
 from psycopg.types.json import Jsonb
+
+from . import partner
 
 from .checkout import (IST, MIN_TRAVEL, POLICY, Denied, allowed_items, feasible_delivery,
                        first, live_items, locked_slot, make_terms, plan_holds, rows)
@@ -38,7 +40,7 @@ def quote_eta(slot, now):
     return min(slot["ends_at"], max(slot["starts_at"], now + DISPLAY_LEAD))
 
 
-def immediate_slot(cur, zone, now):
+def immediate_slot(cur, zone, now, minimum=MIN_TRAVEL):
     # Only in-hours immediate delivery today. Never silently offer a different service day.
     local = now.astimezone(IST)
     opening = local.replace(hour=6, minute=0, second=0, microsecond=0)
@@ -50,7 +52,7 @@ def immediate_slot(cur, zone, now):
         WHERE zone_id=%s AND NOT closed AND booked<capacity AND starts_at>=%s
           AND ends_at<=%s AND ends_at>%s
         ORDER BY greatest(starts_at,%s), ends_at, id LIMIT 1
-    """, (zone, opening, closing, now + MIN_TRAVEL, now + DISPLAY_LEAD))
+    """, (zone, opening, closing, now + minimum, now + DISPLAY_LEAD))
     if slot:
         slot["eta"] = quote_eta(slot, now)
     return slot
@@ -76,20 +78,44 @@ DISPLAY = """
 """
 
 
-def public_item(row):
+PARTNER_PRODUCTS = """
+    FROM site t JOIN zone z ON z.id=t.zone_id AND z.active
+    JOIN seller h ON h.id=t.seller_id AND h.own_stock
+    JOIN partner_site ps ON ps.site_id=t.id AND ps.active
+    JOIN seller s ON s.id=ps.seller_id AND NOT s.own_stock
+    JOIN offer o ON o.seller_id=s.id AND o.listed
+    JOIN sku k ON k.id=o.sku_id JOIN product p ON p.id=k.product_id
+    JOIN partner_availability a ON a.offer_id=o.id
+    WHERE t.id=%s
+"""
+PARTNER_DISPLAY = DISPLAY + ',ps.prep_minutes,ps.response_minutes,s.id AS seller_id '
+
+
+def partner_item(cur, site, offer):
+    return first(cur, PARTNER_DISPLAY + PARTNER_PRODUCTS + " AND o.id=%s", ("en", site, offer))
+
+
+def public_item(row, lang="en"):
     return {"offerId": row["id"], "name": row["label"], "brand": row["brand"],
             "category": row["category"], "variant": row["variant"], "pack": row["pack"],
             "imagePath": row["image_path"], "mrpPaise": row["mrp_paise"],
             "unitPaise": row["unit_paise"], "feeEligible": row["eligible"],
-            "seller": row["seller"], "available": row["units"] > 0}
+            "seller": row["seller"], "available": row["units"] > 0,
+            **({"route":"shop_direct", "sellerId":row["seller_id"], "availability":"provisional",
+                "prepEstimateMinutes":row["prep_minutes"], "notice":partner.DELAY_NOTICES[lang],
+                "delayNotices":partner.DELAY_NOTICES}
+               if "prep_minutes" in row else {})}
 
 
-def catalogue(site_id, now, *, lang, limit, after=None, query="", category="", offer=None, categories=False):
+def catalogue(site_id, now, *, lang, limit, after=None, query="", category="", offer=None, categories=False,
+              partner_source=False):
     with connection.cursor() as cur:
         site = service_site(cur, site_id)
         slot = immediate_slot(cur, site["zone_id"], now)
         params = [now.astimezone(IST).date(), site_id]
-        source = PRODUCTS
+        source, display = PRODUCTS, DISPLAY
+        if partner_source:
+            source, display, params = PARTNER_PRODUCTS, PARTNER_DISPLAY, [site_id]
         if categories:
             source += " AND a.units>0 AND p.category>%s GROUP BY p.category ORDER BY p.category LIMIT %s"
             page = rows(cur, "SELECT p.category " + source, (*params, after or "", limit + 1))
@@ -111,13 +137,21 @@ def catalogue(site_id, now, *, lang, limit, after=None, query="", category="", o
                               ARRAY[p.label,p.brand,p.names->>'en',p.names->>'hi',p.names->>'gu']) AS term
                               WHERE strpos(lower(term),lower(%s))>0)"""
                 params.append(query)
-        page = rows(cur, DISPLAY + source + " ORDER BY o.id LIMIT %s", (lang, *params, limit + 1))
+        page = rows(cur, display + source + " ORDER BY o.id LIMIT %s", (lang, *params, limit + 1))
         estimate = slot["eta"].astimezone(IST).isoformat() if slot else None
+        if partner_source:
+            # Different shops may have different response and prep estimates.
+            estimate = None
+            for item in page:
+                duration = timedelta(minutes=item["prep_minutes"] + item["response_minutes"]) + MIN_TRAVEL
+                window = immediate_slot(cur, site["zone_id"], now, duration)
+                item["partner_eta"] = max(window["starts_at"], now + duration).astimezone(IST).isoformat() if window else None
         if offer:
             if not page:
                 raise Denied(404, "not_found")
-            return {**public_item(page[0]), "deliveryEstimate": estimate, "currency": "INR"}
-        return {"items": [public_item(r) for r in page[:limit]], "deliveryEstimate": estimate,
+            return {**public_item(page[0], lang), "deliveryEstimate": page[0].get("partner_eta", estimate), "currency": "INR"}
+        return {"items": [{**public_item(r, lang), **({"deliveryEstimate":r["partner_eta"]} if partner_source else {})}
+                          for r in page[:limit]], "deliveryEstimate": estimate,
                 "currency": "INR", "next": page[limit - 1]["id"] if len(page) > limit else None}
 
 
@@ -149,7 +183,7 @@ def cart_view(cur, cart, now):
         offers = {r["id"]: r for r in available}
     output = []
     for line in lines:
-        item = offers.get(line["offer_id"])
+        item = offers.get(line["offer_id"]) or partner_item(cur, cart["site_id"], line["offer_id"])
         warnings = []
         if not item or item["units"] < line["qty"]:
             warnings.append("unavailable_quantity")
@@ -206,8 +240,15 @@ def edit_line(actor, cart_id, offer, version, action, quantity, now):
             item = first(cur, DISPLAY + PRODUCTS + " AND o.id=%s",
                          ("en", now.astimezone(IST).date(), cart["site_id"], offer))
             if not item:
+                item = partner_item(cur, cart["site_id"], offer)
+            if not item:
                 raise Denied(404, "not_found")
             desired = quantity + (existing["qty"] if existing and action == "POST" else 0)
+            other_lines = first(cur, """SELECT count(*) AS n, bool_or(NOT s.own_stock) AS partner
+                FROM cart_item i JOIN offer o ON o.id=i.offer_id JOIN seller s ON s.id=o.seller_id
+                WHERE i.cart_id=%s AND i.offer_id<>%s""", (cart_id, offer))
+            if other_lines["partner"] or ("prep_minutes" in item and (other_lines["n"] or desired != 1)):
+                raise Denied(409, "unsupported_partner_basket")
             if desired > MAX_QUANTITY or desired > item["units"]:
                 raise Denied(409, "unavailable_quantity")
             cur.execute("""INSERT INTO cart_item(cart_id,offer_id,qty,seen_unit_paise,seen_eligible)
@@ -226,12 +267,15 @@ def quoted_bill(q):
     return {"quoteId": q["id"], "cartId": q["cart_id"], "cartVersion": q["cart_version"],
             "delivery": "immediate", "method": "cod", "currency": "INR",
             "items": [{"offerId": l["offer"], "seller": l["issuer"], "name": l["label"], "pack": l["pack"],
+                       **({"sellerId":l["seller"]} if "route" in terms else {}),
                        "quantity": l["qty"], "unitPaise": l["price"], "feeEligible": l["eligible"],
                        "linePaise": l["qty"] * l["price"]} for l in terms["lines"]],
             "goodsPaise": subtotal, "eligiblePaise": sum(l["qty"] * l["price"] for l in terms["lines"] if l["eligible"]),
             "discountPaise": 0, "walletPaise": 0, "feePaise": terms["fee"], "payablePaise": terms["total"],
             "deliveryWindow": terms["window"], "deliveryEstimate": q["eta"].astimezone(IST).isoformat(),
-            "expiresAt": q["expires_at"].astimezone(IST).isoformat()}
+            "expiresAt": q["expires_at"].astimezone(IST).isoformat(),
+            **({"route":terms["route"], "notice":terms["notice"], "prepEstimateMinutes":terms["prepEstimateMinutes"],
+                "delayNotices":partner.DELAY_NOTICES} if "route" in terms else {})}
 
 
 @transaction.atomic
@@ -242,25 +286,40 @@ def issue_quote(actor, cart_id, version, locality, clock):
             raise Denied(403, "order_restricted")
         check_version(cart, version)
         site = service_site(cur, cart["site_id"], owned_cart=True)
-        candidate = immediate_slot(cur, site["zone_id"], clock())
+        # Discover a candidate without taking offer locks ahead of the slot lock.
+        shop = first(cur, """SELECT o.seller_id FROM cart_item i JOIN offer o ON o.id=i.offer_id
+            JOIN seller s ON s.id=o.seller_id WHERE i.cart_id=%s AND NOT s.own_stock LIMIT 1""", (cart_id,))
+        if shop:
+            timing = first(cur, """SELECT response_minutes, prep_minutes FROM partner_site
+                WHERE site_id=%s AND seller_id=%s AND active""", (site["id"],shop["seller_id"]))
+            if not timing:
+                raise Denied(409, "refresh_cart")
+            minimum = MIN_TRAVEL + timedelta(minutes=timing["response_minutes"] + timing["prep_minutes"])
+            candidate = immediate_slot(cur, site["zone_id"], clock(), minimum)
+        else:
+            candidate = immediate_slot(cur, site["zone_id"], clock())
         if not candidate or site["locality"] != locality:
             raise Denied(409, "refresh_slot")
         slot = locked_slot(cur, candidate["id"], site["id"], locality)
         items = live_items(cur, cart_id)
-        if not allowed_items(items, slot):
+        direct = partner.sourcing(cur, items, site["id"])
+        if not direct and not allowed_items(items, slot):
             raise Denied(409, "refresh_cart")
-        plan_holds(cur, items, site["id"], slot["ends_at"].astimezone(IST).date())  # check only
+        if not direct:
+            plan_holds(cur, items, site["id"], slot["ends_at"].astimezone(IST).date())  # check only
         now = clock()
         # Discovery is advisory. Recompute the promise from the locked window
         # and current time after waiting for slot, offer and inventory locks.
-        eta = quote_eta(slot, now)
-        expires = min(now + QUOTE_LIFETIME, eta - MIN_TRAVEL)
+        minimum = partner.lead(direct) if direct else MIN_TRAVEL
+        # Keep five minutes of quote validity where the window allows, never truncate prep/travel.
+        eta = min(slot["ends_at"], max(slot["starts_at"], now + minimum + QUOTE_LIFETIME)) if direct else quote_eta(slot, now)
+        expires = min(now + QUOTE_LIFETIME, eta - minimum)
         local = now.astimezone(IST)
         if (expires <= now or not 6 <= local.hour < 22
                 or slot["starts_at"].astimezone(IST).date() != local.date()
                 or not feasible_delivery(slot, eta, now)):
             raise Denied(409, "refresh_slot")
-        terms = make_terms(items, POLICY, slot)
+        terms = make_terms(items, POLICY, slot) | (direct or {})
         record = first(cur, """INSERT INTO quote(customer_id,cart_id,cart_version,policy_id,slot_id,site_id,
                                zone_id,terms,locality,expires_at,eta)
                                SELECT %s,%s,%s,id,%s,%s,%s,%s,%s,%s,%s FROM policy WHERE version=%s

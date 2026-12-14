@@ -1,5 +1,50 @@
 # API specification — local synthetic shopping, fulfilment and COD
 
+## Direct shop packing, pickup and COD
+
+For the **one accepted sellable unit / immediate COD** route only. The shop sells the item. Neither its reported availability nor its acceptance is packing completion. These local commands use the established synthetic staff channel and actual PostgreSQL grants, not a production login.
+
+| Actor / endpoint | Contract |
+|---|---|
+| Shop: `POST /v1/vendor/requests/{orderId}/ready` | Supply `expectedVersion`, the matching `offerId`, `quantity:1`, and `packedAndChecked:true` only after physical packing/checking is finished. Requires the owning grant, a confirmed accepted request, listed offer and active shop/site. Atomically records shop packing, moves the purchase to packed and ends ordinary self-service cancellation. No godown packing row or rider custody is created. |
+| Manager: existing delivery queue and `…/orders/{orderId}/assign` | A completed godown pack or an accepted and packed direct request makes an order assignable. A scoped manager assigns a rider with a current site grant. Before initial direct pickup the assigned rider sees the selling shop, snapshotted item, pack, offer ID and quantity, not the customer stop, cash amount or delivery code. |
+| Shop: `GET` / `POST /v1/vendor/requests/{orderId}/collection` | GET returns only the open collection's order, offer, quantity, assigned rider and version. POST requires that `riderId`, matching `offerId`, `quantity:1`, `handedOver:true` and `expectedVersion`. It records the shop's side for **this assignment**, not final custody or dispatch. A reported handover awaiting receipt blocks reassignment; do not send another rider to collect the same parcel. |
+| Rider: `POST /v1/staff/delivery/tasks/{orderId}/shop-pickup` | Check the physical item/pack and count and submit `offerId`, `quantity:1`, `received:true` and `expectedVersion`. Requires matching shop handover and current assignment. Only then record one custody event and dispatch. Missing/mismatched receipt, old assignment, incorrect unit and the ordinary godown pickup command cannot dispatch this parcel. Later rider-to-rider transfers use the existing physical transfer path. |
+| Customer, rider, receiving manager | Existing customer-session delivery code, scoped doorstep tasks, fail/reattempt, collect, deliver and cash ledger/acknowledgement endpoints apply unchanged after pickup. A failed doorstep handover retains rider custody and any actual collection. A manager can authorize a reattempt; a physical return, inspection or disputed shop transfer is not automatically resolved or restocked. |
+
+Every mutation requires an idempotency key. Replays recheck current authority, compare target and input, and never create another packing, custody, collection or manager receipt. On a dropped response retry the same intent/key; read the current task to learn its current state. A mistaken tap or an unresolved physical discrepancy is not grounds to reset custody, unlock a second pickup, refund, or restock. In particular the system has no unilateral override for a shop handover without a rider receipt.
+
+Withdrawal **before acceptance** keeps the existing 409/hold, generic customer notice and unchanged bill. The site manager additionally sees `holdDetail:service_withdrawn` or `offer_unlisted` when known. Old holds have no inferred detail. This diagnostic does not establish that the shop physically ran out or change the existing public outcome enum.
+
+## M4: single partner unit, immediate COD
+
+This local API extends the own-stock contract only for a **single sellable unit** from one approved shop. No partner stock is a godown lot. See [PRD §§3–4](PRD.md#3-sourcing-routing-and-status) and [the review cases](TESTING.md#single-partner-cod-review).
+
+| Entry point | Behaviour |
+|---|---|
+| `GET /v1/catalogue?siteId=…&source=partner` | Partner list, categories and detail support the same explicit source, search, language and cursor as godown browsing. Default source stays godown. An active fixture mapping from this exact site to this shop is required, including for detail. List hides never-reported and sold-out offers. Detail can show unavailable. Available means provisional. Product includes seller, prep estimate and possible delay; each offer has its own feasible estimate or null. |
+| Existing cart / quote / submit | Bind the customer cart to the service site. Add one listed unit only. Reject mixing routes, adding another partner line or raising partner quantity above one. Cart shows the delay. Quote and submit recheck service, quantity, listing, authoritative price/fee and timing. Quote snapshots seller and item, one order fee, original ETA and synthetic prep/timing inputs. Submit returns **received**, payment **due**, partner **pending**, one request, no physical claim. Identical authorized retry returns the original receipt, not the current state. |
+| `GET /v1/vendor/requests` | Only live granted shops' non-cancelled requests. Includes own item, seller, pack, price, quantity, response deadline, state and version. No other lines, customer identity/contact or order-level fee. Optional UUID `after`, 50 per page. |
+| `POST /v1/vendor/requests/{orderId}/accept` or `/decline` | Both require `expectedVersion` and `Idempotency-Key`. Accept also takes positive integer `prepMinutes` (fixture accepts up to 1440, **not** a promise of capacity). Shop supplies its updated estimate, not a change to the agreed price. A successful accept locks and claims a separately verified unit, confirms COD and revises the ETA; does not mark ready, pack or dispatch. Decline puts the order on hold. A shortage, expired deadline or infeasible revised arrival returns 409 **with the recorded hold**. Same authorized retry replays that result; conflicting intent, stale version or cancellation cannot allocate. |
+| `GET /v1/orders/{orderId}?lang=en` and `GET /v1/staff/partner-exceptions` | Customer can retrieve the original ETA, current estimate, payment and persistent hold notice (en/gu/hi). On hold: no revised promise, no repricing, automatic refund, or substitution. The responsible site's managers see the exception in their scoped queue; no customer address or phone. An unanswered request shows as late on read at its stored deadline, without waiting for the shop to reply. No push service or background paging is configured. Existing customer cancellation remains open here, releases the slot and any unused claim, and closes COD without a payment. |
+
+**Timing and stock inputs:** service mappings, response allowances, initial prep estimates and separately physically verified balances are provisioned only by the disposable fixture owner. No implicit coverage, default shop count, production SLA or vendor policy-setting endpoint. Checkout permits an inquiry from a positive report without a verified balance, but acceptance cannot succeed without one. Current verified free units are counted across **all sites** for that offer, less live accepted claims. Current indicative reports may further limit availability; a new report does not replenish verified stock. The local ETA allows for shop response, prep and the existing travel minimum within the selected window. Account restrictions and fee tiers remain server-owned. No fee issuer, settlement or partner invoice is chosen here.
+
+The receipt/acceptance commands end at confirmation or hold. Confirmed direct orders can now continue through the separate shop packing and delivery commands above. Multi-line consolidation, re-sourcing, recorded call consent, hold resolution and automated outbound notifications remain later work.
+
+## M4 prerequisite: private partner offer availability
+
+Only a typed, in-process staff fixture with a current grant to a non-ODE seller may report stock ([P03](PERMISSIONS.md)). No browser login, seller selector or seller administration endpoint. This API does not enable partner checkout.
+
+| Operation | Contract |
+|---|---|
+| `GET /v1/vendor/offers` | Listed offers of the caller's granted shops only. Optional UUID `after` and `limit` (default 20, max 50). Returns `offers`, `next`; each offer has its ID, seller ID/label, product name, pack, read-only price in paise, indicative quantity and version. Version 0 / null quantity means never reported, not an assertion of stock. |
+| `PUT /v1/vendor/offers/{offerId}/availability` | Exact JSON fields: `expectedVersion` and `indicativeQuantity` (nonnegative integer; zero means known unavailable). Requires `Idempotency-Key`. Returns original `offerId`, accepted quantity and new version. Does not reserve stock or authorize preparation. |
+
+Missing fixture identity: 401. No live shop grant: 403. Unlisted, ODE, foreign or missing write target: 404. A stale version or changed intent with a used key: 409 without mutation. Identical authorized retries return the original acknowledgement, not the latest quantity: read the list for current state. The report and its receipt are one append-only row; competing observations of the same version cannot both advance it.
+
+A report alone never enables customer checkout. The subsequent single-unit slice above additionally requires explicit site eligibility; its acceptance claim is separate from this report.
+
 ## M3: packed godown order to rider cash reconciliation
 
 **Scope:** own-stock COD only, using the same disposable staff fixture and live grant checks as M2 (P05/P07); no rider login by HTTP header, no public staff portal. Only a verified **customer session** can retrieve its own delivery code, including through the existing CSRF-protected cookie transport. This is not a login OTP, provider payment result or cash acknowledgement.

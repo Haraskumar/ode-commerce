@@ -182,15 +182,17 @@ def submit(actor: UUID, key: str, payload: dict, clock):
         slot = locked_slot(cur, q["slot_id"], q["site_id"], q["locality"])
         items = live_items(cur, q["cart_id"])
         version = first(cur, "SELECT version FROM policy WHERE id=%s", (q["policy_id"],))["version"]
-        terms = make_terms(items, version, slot)
-        if not allowed_items(items, slot) or version != POLICY or terms != json.loads(q["terms"]):
+        from . import partner
+        direct = partner.sourcing(cur, items, q["site_id"])
+        terms = make_terms(items, version, slot) | (direct or {})
+        if (not direct and not allowed_items(items, slot)) or version != POLICY or terms != json.loads(q["terms"]):
             raise Denied(409, "refresh_quote")
         end = slot["ends_at"].astimezone(IST)
-        holds = plan_holds(cur, items, q["site_id"], end.date())
+        holds = {items[0]["offer"]: []} if direct else plan_holds(cur, items, q["site_id"], end.date())
         now = clock()
         if q["expires_at"] <= now:
             raise Denied(409, "refresh_quote")
-        if not feasible_delivery(slot, q["eta"], now):
+        if not feasible_delivery(slot, q["eta"], now) or (direct and now + partner.lead(direct) > q["eta"]):
             raise Denied(409, "refresh_slot")
         active = first(cur, """
             SELECT count(*) AS n FROM purchase p JOIN tender t ON t.order_id=p.id
@@ -199,6 +201,14 @@ def submit(actor: UUID, key: str, payload: dict, clock):
         if active >= settings.M1_COD_CAP:
             raise Denied(409, "active_order_limit")
         response = write_order(cur, q, terms, items, holds)
+        if direct:
+            item = items[0]
+            cur.execute("""INSERT INTO partner_request(order_id,offer_id,seller_id,site_id,respond_by)
+                VALUES (%s,%s,%s,%s,%s)""", (response["orderId"],item["offer"],item["seller"],q["site_id"],
+                                              now + timedelta(minutes=direct["responseMinutes"])))
+            response.update(route=direct["route"], notice=direct["notice"], partnerState="pending",
+                            prepEstimateMinutes=direct["prepEstimateMinutes"], sellerId=str(item["seller"]),
+                            items=terms["lines"], delayNotices=partner.DELAY_NOTICES, version=1)
         cur.execute("""
             INSERT INTO command_result(actor_id,customer_id,operation,client_key,input_digest,order_id,response)
             VALUES (%s,%s,'submit',%s,%s,%s,%s)

@@ -1,0 +1,172 @@
+import unittest
+
+from django.db import IntegrityError, connection, transaction
+
+from . import direct, packing
+from .fixture import Basket, NOW, fixture_db
+from .lock_fixture import observe_overlap
+from .packing_fixture import checked, post, staff
+from .partner_fixture import PartnerJourney
+from .vendor_fixture import Shop
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.j = PartnerJourney()
+        checked(self.j.shop.report(0,1),200)
+        _, receipt = self.j.order(self.j.buyer)
+        self.order = receipt["orderId"]
+        self.path = "/v1/vendor/requests/"+self.order
+        self.fields = {"offerId":str(self.j.shop.offer),"quantity":1,"packedAndChecked":True,"expectedVersion":2}
+
+    def ready(self, shop=None, **fields):
+        return post((shop or self.j.shop).client,self.path+"/ready",self.fields | fields,"ready")
+
+    def cancel(self):
+        return post(self.j.buyer,"/v1/orders/"+self.order+"/cancel",{"expectedVersion":2},"cancel")
+
+    def accept(self):
+        return checked(self.j.reply(self.order),200)
+
+    def test_ready_authority_cutoff_and_replay(self):
+        checked(self.ready(expectedVersion=1),409)
+        self.accept()
+        checked(self.ready(shop=Shop()),404)
+        checked(self.ready(expectedVersion=1),409)
+        checked(self.ready(packedAndChecked=False),400)
+        checked(self.ready(quantity=2),400)
+        result = checked(self.ready(),200)
+        self.assertEqual(result,checked(self.ready(),200))
+        self.assertEqual(checked(self.cancel(),409)["error"],"packing_complete")
+        with fixture_db() as db:
+            db.execute("UPDATE vendor_grant SET ended_at=now() WHERE id=%s",(self.j.shop.grant,))
+        checked(self.ready(),403)
+
+    def test_hold_and_withdrawal_deny_ready(self):
+        checked(self.j.reply(self.order,op="decline"),200)
+        checked(self.ready(),409)
+        _, new = self.j.order(self.j.buyer)
+        self.order = new["orderId"]
+        self.path = "/v1/vendor/requests/"+self.order
+        self.accept()
+        with fixture_db() as db:
+            db.execute("UPDATE partner_site SET active=false WHERE site_id=%s",(self.j.site.site,))
+        checked(self.ready(),409)
+
+    def test_assignment_handover_and_rider_isolation(self):
+        self.accept()
+        manager = staff(self.j.site,"manager")[1]
+        rider_id,rider = staff(self.j.site,"rider")
+        second_id,second = staff(self.j.site,"rider")
+        orders = "/v1/staff/delivery/orders/"+self.order
+        task = "/v1/staff/delivery/tasks/"+self.order
+        def assign(target,version):
+            return post(manager,orders+"/assign",{"expectedVersion":version,"riderId":str(target)})
+        def pickup(client,version,**fields):
+            return post(client,task+"/shop-pickup",{"expectedVersion":version,"offerId":self.fields["offerId"],
+                            "quantity":1,"received":True}|fields,"pickup")
+        def release(shop,target,version,key):
+            return post(shop.client,self.path+"/collection",{"expectedVersion":version,"offerId":self.fields["offerId"],
+                        "quantity":1,"handedOver":True,"riderId":str(target)},key)
+        checked(assign(rider_id,2),404)
+        checked(pickup(rider,2),404)
+        checked(self.ready(),200)
+        checked(assign(rider_id,3),200)
+        details = checked(rider.get(task),200)
+        self.assertEqual(details["pickupSellerId"],str(self.j.shop.seller))
+        self.assertFalse({"address","contact","locality","pickupSite","outstandingPaise"} & details.keys())
+        checked(second.get(task),404)
+        checked(release(Shop(),rider_id,4,"wrong"),404)
+        checked(pickup(rider,4),409)
+        checked(post(rider,task+"/pickup",{"expectedVersion":4,"fromRiderId":None,"received":True}),409)
+        checked(assign(second_id,4),200)
+        checked(rider.get(task),404)
+        checked(pickup(rider,5),404)
+        checked(release(self.j.shop,rider_id,4,"release"),409)
+        checked(pickup(second,5),409)
+        collection = checked(self.j.shop.client.get(self.path+"/collection"),200)
+        self.assertEqual(collection["riderId"],str(second_id))
+        first = checked(release(self.j.shop,second_id,5,"second"),200)
+        self.assertEqual(first,checked(release(self.j.shop,second_id,5,"second"),200))
+        self.assertEqual(checked(assign(rider_id,6),409)["error"],"shop_receipt_pending")
+        checked(pickup(second,6,quantity=2),400)
+        ack = checked(pickup(second,6),200)
+        self.assertEqual(ack,checked(pickup(second,6),200))
+        self.assertEqual(ack["result"],"shop_pickup")
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM delivery_event WHERE order_id=%s AND reason='shop_pickup'",
+                                        (self.order,)).fetchone(),(1,))
+            db.execute("UPDATE staff_grant SET ended_at=now() WHERE principal_id=%s",(second_id,))
+        checked(pickup(second,6),403)
+
+    def test_missing_verified_claim_blocks_packing_not_cancellation(self):
+        self.accept()
+        with fixture_db() as db:
+            db.execute("UPDATE partner_verified_stock SET units=0 WHERE offer_id=%s",(self.j.shop.offer,))
+        checked(self.ready(),409)
+        checked(self.cancel(),200)
+
+    def test_database_cutoff_and_route_parent(self):
+        self.accept()
+        with self.assertRaises(IntegrityError), transaction.atomic(), connection.cursor() as cur:
+            cur.execute("""INSERT INTO shop_ready(order_id,actor_id,command_key,offer_id,quantity,version,packed_at)
+                        VALUES (%s,%s,'orphan-ready',%s,1,3,%s)""",
+                        (self.order,self.j.shop.actor,self.j.shop.offer,NOW))
+        checked(self.ready(),200)
+        with self.assertRaises(IntegrityError), transaction.atomic(), connection.cursor() as cur:
+            cur.execute("UPDATE purchase SET state='cancelled' WHERE id=%s",(self.order,))
+        rider_id, _ = staff(self.j.site,"rider")
+        with self.assertRaises(IntegrityError), transaction.atomic(), connection.cursor() as cur:
+            cur.execute("INSERT INTO delivery_task(order_id,rider_id,phase,window_start) VALUES (%s,%s,'assigned',%s)",
+                        (self.order,rider_id,NOW))
+        with connection.cursor() as cur:
+            for table in ("shop_ready","shop_release"):
+                cur.execute("SELECT has_table_privilege(current_user,%s,'UPDATE,DELETE')",(table,))
+                self.assertFalse(cur.fetchone()[0])
+
+    def test_shop_release_serializes_with_reassignment(self):
+        self.accept()
+        checked(self.ready(),200)
+        manager = staff(self.j.site,"manager")[1]
+        rider_id,_ = staff(self.j.site,"rider")
+        rival,_ = staff(self.j.site,"rider")
+        other_site = Basket(prepare_cart=False)
+        other_manager = staff(other_site,"manager")[1]
+        other_rider,_ = staff(other_site,"rider")
+        path = "/v1/staff/delivery/orders/"+self.order+"/assign"
+        def assign(client,target,version):
+            return post(client,path,{"riderId":str(target),"expectedVersion":version})
+        checked(assign(other_manager,rider_id,3),404)
+        checked(assign(manager,other_rider,3),404)
+        checked(assign(manager,rider_id,3),200)
+        fields = {"offerId":self.fields["offerId"],"quantity":1,"expectedVersion":4,
+                  "riderId":str(rider_id),"handedOver":True}
+        def release():
+            return post(self.j.shop.client,self.path+"/collection",fields,"physical-release")
+        ack, stale = observe_overlap(self,direct,"supply",release,lambda:assign(manager,rival,4))
+        checked(ack,200)
+        checked(stale,409)
+        self.assertEqual(checked(assign(manager,rival,5),409)["error"],"shop_receipt_pending")
+        with fixture_db() as db:
+            db.execute("UPDATE vendor_grant SET ended_at=now() WHERE id=%s",(self.j.shop.grant,))
+        checked(release(),403)
+
+    def test_direct_proof_and_cash(self):
+        from .direct_fixture import journey
+        self.assertEqual(journey(), (9500,9000,500))
+
+    def test_ready_wins_cancel(self):
+        self.accept()
+        a,b = observe_overlap(self,direct,"supply",self.ready,self.cancel)
+        checked(a,200)
+        checked(b,409)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM shop_ready WHERE order_id=%s",(self.order,)).fetchone(),(1,))
+
+    def test_cancel_wins_ready(self):
+        self.accept()
+        a,b = observe_overlap(self,packing,"scoped_order",self.cancel,self.ready)
+        checked(a,200)
+        checked(b,409)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM shop_ready WHERE order_id=%s",(self.order,)).fetchone(),(0,))

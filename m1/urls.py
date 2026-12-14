@@ -13,7 +13,7 @@ from django.urls import path
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 
-from . import delivery, identity, packing, shopping
+from . import delivery, direct, identity, packing, partner, shopping, vendor
 from .checkout import Denied, first, submit
 from .web_config import DEMO_PHONE
 
@@ -160,7 +160,7 @@ def page_size(params):
 
 @api("GET", private=False, query=True)
 def catalogue(request, _actor, clock, offer_id=None, categories=False):
-    allowed = {"siteId", "lang"}
+    allowed = {"siteId", "lang", "source"}
     if not offer_id:
         allowed.update(("limit", "after"))
         if not categories:
@@ -168,7 +168,7 @@ def catalogue(request, _actor, clock, offer_id=None, categories=False):
     params = query_fields(request, allowed)
     lang = params.get("lang", "en")
     limit = page_size(params)
-    if lang not in ("en", "gu", "hi"):
+    if lang not in ("en", "gu", "hi") or params.get("source","godown") not in ("godown","partner"):
         raise ValueError("invalid search")
     after = params.get("after")
     if after and not categories:
@@ -176,7 +176,7 @@ def catalogue(request, _actor, clock, offer_id=None, categories=False):
     return 200, shopping.catalogue(identifier(params.get("siteId")), clock(), lang=lang, limit=limit,
                                    query=params.get("q", ""), category=params.get("category", ""),
                                    after=after, offer=identifier(offer_id) if offer_id else None,
-                                   categories=categories)
+                                   categories=categories, partner_source=params.get("source") == "partner")
 
 
 @api("GET", "POST", query=True)
@@ -257,7 +257,7 @@ def sign_out(request, _actor, clock):
     return 200, {"authenticated": False}
 
 
-@api("GET")
+@api("GET", query=True)
 @transaction.atomic
 def order_detail(request, actor, clock, order_id):
     with connection.cursor() as cur:
@@ -268,11 +268,17 @@ def order_detail(request, actor, clock, order_id):
                               JOIN command_result r ON r.order_id=p.id
                               LEFT JOIN packing k ON k.order_id=p.id
                               LEFT JOIN delivery_task d ON d.order_id=p.id
-                              WHERE p.id=%s AND p.customer_id=%s""",
+                              WHERE p.id=%s AND p.customer_id=%s FOR SHARE OF p""",
                       (identifier(order_id), owner["id"]))
         if not order:
             raise Denied(404, "not_found")
         result = {**json.loads(order["response"]), "state": order["state"]}
+        lang = query_fields(request, {"lang"}).get("lang", "en")
+        if lang not in ("en","gu","hi"):
+            raise ValueError("invalid language")
+        if result.get("route") == "shop_direct":
+            result["originalDeliveryEstimate"] = result["deliveryEstimate"]
+            result.update(partner.customer_state(cur, order_id, lang, clock()))
         if order["fulfilment_version"] > 1:
             result["version"] = order["fulfilment_version"]
         if order["phase"] == "hold":
@@ -345,14 +351,17 @@ def delivery_read(request, actor, clock, role, order_id=None, history=False, cas
 @api("POST", staff=True)
 def delivery_write(request, actor, clock, order_id, role, operation):
     fields = {"assign":["riderId"], "pickup":["fromRiderId","received"], "fail":["reason"],
+              "shop-pickup":["offerId","quantity","received"],
               "collect":["amountPaise","collectionRef"], "deliver":["proofId","code"], "reattempt":[],
               "handover":["actualPaise","collectionRef","handoverRef"]}
     data = body(request,"expectedVersion",*fields[operation])
     positive_int(data["expectedVersion"])
-    for field in ("riderId","proofId","collectionRef","handoverRef","fromRiderId"):
+    for field in ("riderId","proofId","collectionRef","handoverRef","fromRiderId","offerId"):
         if field in data and not (field=="fromRiderId" and data[field] is None):
             data[field] = identifier(data[field])
-    if operation=="pickup" and data["received"] is not True:
+    if operation=="shop-pickup" and positive_int(data["quantity"]) != 1:
+        raise ValueError("one physical unit required")
+    if operation in ("pickup","shop-pickup") and data["received"] is not True:
         raise ValueError("physical receipt required")
     if operation=="fail" and data["reason"] not in ("customer_unavailable","customer_refused","payment_unavailable"):
         raise ValueError("unsupported reason")
@@ -378,7 +387,76 @@ def customer_delivery_code(request, actor, clock, order_id):
     return delivery.command(actor,"customer",order_id,"reissue",command_key(request),data,clock)
 
 
+@never_cache
+@api("GET", staff=True, query=True)
+def vendor_offers(request, actor, clock):
+    params = query_fields(request, {"after", "limit"})
+    after = identifier(params["after"]) if "after" in params else None
+    return 200, vendor.offers(actor, after, page_size(params))
+
+
+@never_cache
+@api("PUT", staff=True)
+def vendor_availability(request, actor, clock, offer_id):
+    data = body(request, "expectedVersion", "indicativeQuantity")
+    quantity, version = data["indicativeQuantity"], data["expectedVersion"]
+    if type(quantity) is not int or not 0 <= quantity <= shopping.MAX_QUANTITY:
+        raise ValueError("invalid indicative quantity")
+    if type(version) is not int or not 0 <= version < 2**63 - 1:
+        raise ValueError("invalid availability version")
+    return 200, vendor.report(actor, identifier(offer_id), version, quantity, command_key(request), clock)
+
+
+@never_cache
+@api("GET", staff=True, query=True)
+def partner_queue(request, actor, clock, exceptions=False):
+    params = query_fields(request, {"after"})
+    return 200, partner.queue(actor, identifier(params["after"]) if "after" in params else None, clock, exceptions)
+
+
+@never_cache
+@api("POST", staff=True)
+def partner_reply(request, actor, clock, order_id, operation):
+    fields = ["prepMinutes"] if operation == "accept" else []
+    data = body(request, "expectedVersion", *fields)
+    minutes = positive_int(data["prepMinutes"]) if fields else None
+    if minutes and minutes > 1440:
+        raise ValueError("invalid preparation time")
+    result = partner.decide(actor, identifier(order_id), operation, positive_int(data["expectedVersion"]),
+                            minutes, command_key(request), clock)
+    return (200 if result["partnerState"] in ("accepted","declined") else 409), result
+
+
+@api("POST", staff=True)
+def shop_ready(request, actor, clock, order_id):
+    data = body(request, "offerId", "quantity", "packedAndChecked", "expectedVersion")
+    if positive_int(data["quantity"]) != 1 or data["packedAndChecked"] is not True:
+        raise ValueError("one checked packed unit required")
+    return 200, direct.ready(actor, identifier(order_id), positive_int(data["expectedVersion"]),
+                             identifier(data["offerId"]), command_key(request), clock)
+
+
+@never_cache
+@api("GET","POST", staff=True)
+def shop_collection(request, actor, clock, order_id):
+    order = identifier(order_id)
+    if request.method == "GET":
+        return 200, direct.collection(actor, order)
+    data = body(request, "expectedVersion", "offerId", "quantity", "riderId", "handedOver")
+    if positive_int(data["quantity"]) != 1 or data["handedOver"] is not True:
+        raise ValueError("physical shop handover required")
+    return 200, direct.release(actor, order, positive_int(data["expectedVersion"]), identifier(data["offerId"]),
+                               identifier(data["riderId"]), command_key(request), clock)
+
+
 urlpatterns = [
+    path("v1/vendor/requests/<str:order_id>/collection", shop_collection),
+    path("v1/vendor/requests/<str:order_id>/ready", shop_ready),
+    path("v1/vendor/requests", partner_queue),
+    path("v1/staff/partner-exceptions", partner_queue, {"exceptions":True}),
+    *[path("v1/vendor/requests/<str:order_id>/"+op, partner_reply, {"operation":op}) for op in ("accept","decline")],
+    path("v1/vendor/offers", vendor_offers),
+    path("v1/vendor/offers/<str:offer_id>/availability", vendor_availability),
     path("v1/orders/<str:order_id>/delivery-code",customer_delivery_code),
     path("v1/staff/delivery/orders",delivery_read,{"role":"manager"}),
     path("v1/staff/delivery/tasks",delivery_read,{"role":"rider"}),
@@ -392,7 +470,7 @@ urlpatterns = [
     *[path("v1/staff/delivery/orders/<str:order_id>/"+op,delivery_write,{"role":"manager","operation":op})
       for op in ("assign","reattempt","handover")],
     *[path("v1/staff/delivery/tasks/<str:order_id>/"+op,delivery_write,{"role":"rider","operation":op})
-      for op in ("pickup","collect","deliver","fail")],
+      for op in ("pickup","shop-pickup","collect","deliver","fail")],
     path("v1/staff/packing/orders", packing_read, {"role":"manager"}),
     path("v1/staff/packing/orders/<str:order_id>", packing_read, {"role":"manager"}),
     path("v1/staff/packing/orders/<str:order_id>/assign", packing_write, {"operation":"assign"}),

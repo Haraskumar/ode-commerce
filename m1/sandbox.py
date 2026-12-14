@@ -17,7 +17,8 @@ PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade", "browser", "browser-smoke"))
+    parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade",
+                                          "vendor-demo", "partner-demo", "direct-demo", "browser", "browser-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -91,15 +92,26 @@ def main():
             db.execute("GRANT UPDATE(state) ON tender TO ode_checkout")
             db.execute("GRANT INSERT, UPDATE(packer_id,phase,hold_reason,checked_at,checked_by,checklist) ON packing TO ode_checkout")
             db.execute("GRANT INSERT ON packing_event TO ode_checkout")
+            db.execute("REVOKE SELECT ON vendor_grant FROM ode_checkout")
+            db.execute("GRANT EXECUTE ON FUNCTION m4_vendor_scope(uuid),m4_lock_vendor_offer(uuid,uuid) TO ode_checkout")
+            db.execute("GRANT INSERT ON vendor_availability_event,partner_request,partner_decision,shop_ready,shop_release TO ode_checkout")
+            db.execute("GRANT EXECUTE ON FUNCTION m4_service_terms(uuid,uuid),m4_decision_offer(uuid,uuid) TO ode_checkout")
             db.execute("""GRANT INSERT, UPDATE(rider_id,holder_id,phase,delivered_at,proof_id,proof_nonce,
                        proof_expires,window_start,wrong_attempts,issues) ON delivery_task TO ode_checkout""")
             db.execute("GRANT INSERT ON cod_collection,cash_ack,delivery_event TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
-        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo") else "disabled"
+        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
-               "m1.test_packing", "m1.test_delivery"] if args.action == "test" else ["m1.fixture"]
+               "m1.test_packing", "m1.test_delivery", "m1.test_vendor", "m1.test_partner",
+               "m1.test_direct"] if args.action == "test" else ["m1.fixture"]
+        if args.action == "direct-demo":
+            cmd = ["m1.direct_fixture"]
+        if args.action == "partner-demo":
+            cmd = ["m1.partner_fixture"]
+        if args.action == "vendor-demo":
+            cmd = ["m1.vendor_fixture"]
         if args.action == "delivery-demo":
             cmd = ["m1.delivery_fixture"]
         if args.action == "packing-demo":

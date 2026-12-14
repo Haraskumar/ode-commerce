@@ -97,6 +97,33 @@ The existing HTTPS customer smoke also passed in headless Chrome 158.0.8127.108 
 
 ## Release evidence
 
+### Direct shop fulfilment: Hydrogen recheck
+
+Start with [review fixes](../m1/migrations/0014_partner_review.sql), [shop cutoff](../m1/migrations/0015_shop_ready.sql), [dispatch and custody guards](../m1/migrations/0016_direct_dispatch.sql), [shop commands](../m1/direct.py), [shared delivery](../m1/delivery.py) and [direct request tests](../m1/test_direct.py). Verify both orders of cancel versus ready, same-key replay after grant revocation, and seller A attempting B's ready/collection. Compare an unconfigured second site in the same zone with two explicitly served sites contending for one unit. Exercise reassignment before the shop tap versus while awaiting rider receipt. Check the old rider cannot replay, pickup cannot precede readiness or consume the wrong unit, and no godown packing or stock issue is created. On failed proof after cash collection check both the current custodian and ledger, then reattempt and retry a short manager acknowledgement. Independently inspect [upgrade rehearsal](../m1/delivery_upgrade.py) and the unchanged own-stock admission predicate in the route view.
+
+Run the disposable runner with `test --match m1.test_partner`, `test --match m1.test_direct`, `test --match m1.test_delivery`, `test`, `delivery-upgrade`, `direct-demo` and `browser-smoke`. Migrations 0014–0016 are additive/forward local changes: existing delivery tasks retain an order-matched godown packing FK, new direct tasks require that same order's shop completion instead. The populated rehearsal seeds a real 0013 acceptance and earlier delivered ledger, then migrates/replays without inventing shop custody. For a local rollback rebuild a **separate disposable cluster** at the prior version; do not roll back real cash by reversing migrations. No mixed-version deployment, production rollback or physical receipt was tested.
+
+### Single partner COD review
+
+**Handoff to Hydrogen, not a sign-off.** Review the [eligibility migration](../m1/migrations/0012_partner_site.sql), [receipt/claim guards](../m1/migrations/0013_partner_receipt.sql), [decision transaction](../m1/partner.py), [shopping](../m1/shopping.py), [checkout](../m1/checkout.py), [cancellation scope](../m1/packing.py) and [request tests](../m1/test_partner.py). Check eligibility withdrawal after quote, missing versus zero versus verified stock, the per-offer lock across sites, two requests for the last unit, cancellation versus accept, same-key replay after revoke or cancellation, seller A targeting B, and site-manager isolation. Check that a declined request neither releases goods nor revises any charge, and that checkout replay retains the original snapshot after seller acceptance. Verify that the receipt guard still requires actual per-line lot holds on the godown path.
+
+From the repository root, run the disposable runner with `test --match m1.test_partner`, `test --match m1.test_vendor`, `test`, `delivery-upgrade`, `partner-demo`, `vendor-demo` and `browser-smoke`. The [upgrade rehearsal](../m1/delivery_upgrade.py) adds an actual 0011 grant and report before migrating to 0013, compares order and COD facts and checks no new service mappings, stock, requests or claims appear. Forward-only fixture migration: for local rollback rebuild a separate disposable cluster at the prior revision; no live downgrade, in-place rollback or production restore tested.
+
+### Private vendor availability (M4 prerequisite)
+
+From the repository root, with the existing Windows setup:
+
+```powershell
+.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_vendor
+.\.venv\Scripts\python.exe -m m1.sandbox test
+.\.venv\Scripts\python.exe -m m1.sandbox delivery-upgrade
+.\.venv\Scripts\python.exe -m m1.sandbox vendor-demo
+```
+
+**Independent review handoff (VEN-01 / P03; prerequisite to AT-05/06, partial AT-13):** Start with the [request tests](../m1/test_vendor.py), [transaction](../m1/vendor.py) and [forward migration](../m1/migrations/0011_vendor_availability.sql). Check that the actor cannot choose a seller, change price, list another shop's stock, or replay after delisting or revocation. Compare an old successful acknowledgement with the current quantity after a later report. Inspect the observed lock waits for two different keys, the same key, and a grant ending during a write. Review the API and SQL grant boundaries separately: these are controlled in-process principals sharing a restricted backend login, not isolated production shop database users.
+
+The [upgrade rehearsal](../m1/delivery_upgrade.py) checks populated 0008 → 0010 → latest and migration replay. The new migration creates no historical grants, quantities, claims or orders. Local rollback is a fresh disposable cluster at the older revision, not a down migration. The demo verifies only the shop-to-API-to-database round trip, not a partner purchase, stock commitment, delivery, mixed-version rollout or production restore.
+
 ### M3 local delivery and cash evidence
 
 Use [delivery request tests](../m1/test_delivery.py) (AT-09/13/15 and COD part of PAY-02). Run `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_delivery`, then `.\.venv\Scripts\python.exe -m m1.sandbox test` and `.\.venv\Scripts\python.exe -m m1.sandbox delivery-demo` from the repository root. Each runner initializes new loopback PostgreSQL data and applies/replays migrations. The customer cookie test uses its own synthetic send-budget window rather than changing the shared OTP limits.

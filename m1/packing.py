@@ -17,8 +17,11 @@ ORDER_VIEW = """
     JOIN tender t ON t.order_id=p.id AND t.method='cod'
     JOIN site h ON h.id=q.site_id JOIN seller s ON s.id=h.seller_id AND s.own_stock
     LEFT JOIN packing k ON k.order_id=p.id
-    WHERE NOT EXISTS (SELECT 1 FROM seller_group g WHERE g.order_id=p.id AND g.seller_id<>s.id)
+    WHERE true
 """
+GODOWN_SELLERS = "NOT EXISTS (SELECT 1 FROM seller_group g WHERE g.order_id=p.id AND g.seller_id<>s.id)"
+DIRECT_RECEIPT = """EXISTS (SELECT FROM command_result receipt WHERE receipt.order_id=p.id
+                            AND receipt.operation='submit' AND receipt.response->>'route'='shop_direct')"""
 
 
 def grants(cur, actor, role):
@@ -51,7 +54,7 @@ def summary(order):
 def queue(actor, role, after):
     with connection.cursor() as cur:
         scope, params = visibility(cur, actor, role)
-        data = rows(cur, ORDER_VIEW + scope + """
+        data = rows(cur, ORDER_VIEW + " AND " + GODOWN_SELLERS + scope + """
             AND p.state IN ('received','confirmed') AND (%s::uuid IS NULL OR p.id>%s)
             ORDER BY p.id LIMIT 51""", (*params, after, after))
         return {"orders": [summary(o) for o in data[:50]], "next": data[49]["id"] if len(data)>50 else None}
@@ -59,7 +62,9 @@ def queue(actor, role, after):
 
 def scoped_order(cur, actor, role, order_id, *, for_write):
     scope, params = visibility(cur, actor, role)
-    query = ORDER_VIEW + scope + " AND p.id=%s"
+    # Customer cancellation covers both routes. Staff packing remains godown-only.
+    route = f"({GODOWN_SELLERS} OR {DIRECT_RECEIPT})" if role == "customer" else GODOWN_SELLERS
+    query = ORDER_VIEW + " AND " + route + scope + " AND p.id=%s"
     params.append(order_id)
     # A concurrent reassignment may have committed while this query waited.
     # Re-read the joined assignment after the purchase lock is ours.
