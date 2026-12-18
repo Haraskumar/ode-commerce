@@ -1,5 +1,7 @@
 """Windows M1 runner: always initialize a new cluster, never adopt an existing DB."""
 import argparse
+import base64
+import json
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +20,7 @@ PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade",
-                                          "vendor-demo", "partner-demo", "direct-demo", "browser", "browser-smoke"))
+                                          "vendor-demo", "partner-demo", "direct-demo", "restore-drill", "browser", "browser-smoke", "two-vendor-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -30,7 +32,14 @@ def main():
     admin = secrets.token_urlsafe(32)
     runtime = secrets.token_urlsafe(32)
     # Do not inherit ambient libpq service files, credentials or connection overrides.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG","ODE_ADDRESS_"))}
+    ephemeral = base64.b64encode(secrets.token_bytes(32)).decode()
+    env.update(ODE_ADDRESS_PROFILE="synthetic",ODE_ADDRESS_SYNTHETIC_ACTIVE="run",
+               ODE_ADDRESS_SYNTHETIC_KEYS=json.dumps({"run":ephemeral}))
+    # Independent recovery configuration: a new active key plus the retained decrypt key.
+    recovery = {"ODE_ADDRESS_PROFILE":"synthetic","ODE_M1_SYNTHETIC":"disposable",
+                "ODE_ADDRESS_SYNTHETIC_ACTIVE":"recovery","ODE_ADDRESS_SYNTHETIC_KEYS":
+                json.dumps({"run":ephemeral,"recovery":base64.b64encode(secrets.token_bytes(32)).decode()})}
     pwfile = folder / "init-password"
     pwfile.write_text(admin, encoding="ascii")
     try:
@@ -68,7 +77,11 @@ def main():
                              dbname="ode_m1_test") as db:
             db.execute("GRANT USAGE ON SCHEMA public TO ode_checkout")
             db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
-            db.execute("REVOKE SELECT ON delivery_stop FROM ode_checkout")
+            db.execute("REVOKE SELECT ON delivery_stop,customer_destination,quote_destination FROM ode_checkout")
+            db.execute("""GRANT EXECUTE ON FUNCTION m5_my_destinations(uuid,uuid,uuid),
+                m5_write_destination(uuid,uuid,integer,uuid,text,boolean,bytea),
+                m5_has_destination(uuid,uuid),m5_remove_destination(uuid,uuid,integer),
+                m6_owner_stop(uuid,uuid),m6_rider_destination(uuid,uuid) TO ode_checkout""")
             db.execute("""GRANT EXECUTE ON FUNCTION m1_checkout_customer(uuid),
                           m1_checkout_slot(uuid,uuid), m1_checkout_items(uuid) TO ode_checkout""")
             db.execute("GRANT INSERT (customer_id, site_id, version), UPDATE (consumed, version) ON cart TO ode_checkout")
@@ -97,16 +110,16 @@ def main():
             db.execute("GRANT INSERT ON vendor_availability_event,partner_request,partner_decision,shop_ready,shop_release TO ode_checkout")
             db.execute("GRANT EXECUTE ON FUNCTION m4_service_terms(uuid,uuid),m4_decision_offer(uuid,uuid) TO ode_checkout")
             db.execute("""GRANT INSERT, UPDATE(rider_id,holder_id,phase,delivered_at,proof_id,proof_nonce,
-                       proof_expires,window_start,wrong_attempts,issues) ON delivery_task TO ode_checkout""")
+                       proof_expires,window_start,wrong_attempts,issues,pickup_manifest) ON delivery_task TO ode_checkout""")
             db.execute("GRANT INSERT ON cod_collection,cash_ack,delivery_event TO ode_checkout")
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
-        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo") else "disabled"
+        env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo","restore-drill") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
                "m1.test_packing", "m1.test_delivery", "m1.test_vendor", "m1.test_partner",
-               "m1.test_direct"] if args.action == "test" else ["m1.fixture"]
-        if args.action == "direct-demo":
+               "m1.test_direct", "m1.test_addresses","m1.test_batch"] if args.action == "test" else ["m1.fixture"]
+        if args.action in ("direct-demo","restore-drill"):
             cmd = ["m1.direct_fixture"]
         if args.action == "partner-demo":
             cmd = ["m1.partner_fixture"]
@@ -116,14 +129,19 @@ def main():
             cmd = ["m1.delivery_fixture"]
         if args.action == "packing-demo":
             cmd = ["m1.packing_fixture"]
-        if args.action in ("browser", "browser-smoke"):
+        if args.action in ("browser", "browser-smoke", "two-vendor-smoke"):
             env.update(ODE_BROWSER_MODE="loopback_tls", ODE_DISPLAY_TEST_CODE="fictional_only")
             cmd = ["m1.browser_demo"]
-            if args.action == "browser-smoke":
+            if args.action != "browser":
                 cmd.append("--smoke")
+            if args.action == "two-vendor-smoke":
+                cmd.append("--two-shops")
         if args.action == "test" and args.match:
             cmd.extend(["-k", args.match])
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)
+        if args.action == "restore-drill":
+            from .restore_drill import run
+            run(PG, folder, port, admin, env, recovery)
     finally:
         subprocess.run([*ctl, "-m", "fast", "-w", "stop"], env=env, check=True)
         print(f"Stopped disposable cluster: {folder}")

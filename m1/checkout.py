@@ -171,6 +171,9 @@ def submit(actor: UUID, key: str, payload: dict, clock):
             if prior["input_digest"] != digest:
                 raise Denied(409, "key_conflict")
             return 200, json.loads(prior["response"])
+        if settings.ODE_BROWSER_DEMO and not first(cur,"SELECT m5_has_destination(%s,%s) AS bound",
+                                                   (actor,q["id"]))["bound"]:
+            raise Denied(409,"address_required")
         if customer["suspended"] or customer["prepaid_only"]:
             raise Denied(403, "order_restricted")
         if q["consumed"]:
@@ -188,7 +191,7 @@ def submit(actor: UUID, key: str, payload: dict, clock):
         if (not direct and not allowed_items(items, slot)) or version != POLICY or terms != json.loads(q["terms"]):
             raise Denied(409, "refresh_quote")
         end = slot["ends_at"].astimezone(IST)
-        holds = {items[0]["offer"]: []} if direct else plan_holds(cur, items, q["site_id"], end.date())
+        holds = {item["offer"]: [] for item in items} if direct else plan_holds(cur, items, q["site_id"], end.date())
         now = clock()
         if q["expires_at"] <= now:
             raise Denied(409, "refresh_quote")

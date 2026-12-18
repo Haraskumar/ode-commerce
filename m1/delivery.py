@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from .checkout import Denied, first, rows
 from .identity import keyed, require_local
+from . import partner
 from .packing import grants, visibility
 
 VIEW = """
@@ -61,6 +62,31 @@ def queue(actor, role, after, history=False):
         return {"orders":[summary(o) for o in page[:50]], "next":page[49]["id"] if len(page)>50 else None}
 
 
+@transaction.atomic
+def direct_followup(actor, after):
+    """Evidence for the duty manager, not authority to change custody or cash."""
+    with connection.cursor() as cur:
+        scope, params = visibility(cur, actor, "manager")
+        page = rows(cur, """SELECT p.id AS "orderId", q.site_id AS "siteId",
+                   p.fulfilment_version AS version, t.rider_id AS "assignedRiderId",
+                   t.holder_id AS "recordedHolderId",
+                   CASE WHEN t.phase='failed' THEN 'failed_delivery' ELSE 'awaiting_pickup_receipt' END AS kind,
+                   CASE WHEN t.phase='failed' THEN failure.happened_at ELSE h.handed_at END AS since,
+                   CASE WHEN t.phase='failed' THEN failure.reason END AS reason
+            FROM delivery_task t JOIN purchase p ON p.id=t.shop_order_id JOIN quote q ON q.id=p.quote_id
+            LEFT JOIN m4_current_assignment a ON a.order_id=p.id AND a.assigned_rider=t.rider_id
+            LEFT JOIN shop_release h ON h.order_id=p.id AND h.assignment_version=a.version AND h.rider_id=t.rider_id
+            LEFT JOIN LATERAL (
+                SELECT e.happened_at,e.reason FROM delivery_event e WHERE e.order_id=p.id AND (
+                    e.operation='fail' OR (e.operation='deliver' AND e.http_status=409 AND e.reason<>'payment_due'))
+                ORDER BY e.version DESC LIMIT 1
+            ) failure ON t.phase='failed'
+            WHERE ((p.state='packed' AND t.phase='assigned' AND t.holder_id IS NULL AND h.order_id IS NOT NULL)
+                OR (p.state='dispatched' AND t.phase='failed'))""" + scope +
+            " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51", (*params, after, after))
+        return {"cases":page[:50], "next":page[49]["orderId"] if len(page)>50 else None}
+
+
 def outstanding(cur, o):
     collected = first(cur, "SELECT coalesce(sum(amount_paise),0) AS n FROM cod_collection WHERE order_id=%s",
                       (o["id"],))["n"]
@@ -77,14 +103,18 @@ def detail(actor, role, order_id):
                           outstandingPaise=outstanding(cur,o))
         elif o["phase"]=="assigned":
             if o.get("shop_id") and o["holder_id"] is None:
-                result.update(pickupSellerId=o["shop_id"], pickupShop=o["pickup_label"], offerId=o["offer_id"],
-                              name=o["product_label"], pack=o["pack_label"], quantity=1)
+                lines = partner.goods(cur,[order_id])[str(order_id)]
+                for line in lines:
+                    del line["unitPaise"]
+                result.update(pickupSellerId=o["shop_id"],pickupShop=o["pickup_label"],**partner.project_items(lines))
             else:
                 result.update(fromRiderId=o["holder_id"])
                 if not o.get("shop_id"):
                     result["pickupSite"] = o["site_id"]
         elif o["phase"]=="in_transit":
-            stop = first(cur,"SELECT * FROM m3_delivery_stop(%s,%s)",(order_id,actor))
+            from .addresses import unpack
+            snapshot = first(cur,"SELECT * FROM m6_rider_destination(%s,%s)",(order_id,actor))
+            stop = unpack(snapshot) if snapshot else first(cur,"SELECT * FROM m3_delivery_stop(%s,%s)",(order_id,actor))
             result.update(locality=o["locality"],outstandingPaise=outstanding(cur,o))
             if stop:
                 result.update(stop)
@@ -167,17 +197,22 @@ def reissue(cur,o,now):
 
 def pickup(cur,o,actor,data):
     initial_shop = o.get("shop_id") is not None and o["holder_id"] is None
-    if initial_shop != ("offerId" in data):
+    if initial_shop != ("offerId" in data or "items" in data):
         raise Denied(409,"pickup_route_mismatch")
     if initial_shop:
+        items = data["items"] if "items" in data else [{"offerId":data["offerId"],"quantity":data["quantity"]}]
         released = first(cur,"""SELECT h.offer_id FROM shop_release h JOIN m4_current_assignment a
             ON a.order_id=h.order_id AND a.version=h.assignment_version
             WHERE h.order_id=%s AND h.rider_id=%s""",(o["id"],actor))
-        if not released or str(released["offer_id"]) != data["offerId"]:
+        if not released or partner.manifest(partner.goods(cur,[o["id"]])[str(o["id"])]) != items:
             raise Denied(409,"shop_handover_required")
     if o["phase"]!="assigned" or data.get("fromRiderId") != (str(o["holder_id"]) if o["holder_id"] else None):
         raise Denied(409,"custody_mismatch")
-    cur.execute("UPDATE delivery_task SET holder_id=%s,phase='in_transit' WHERE order_id=%s",(actor,o["id"]))
+    if "items" in data:
+        cur.execute("""UPDATE delivery_task SET holder_id=%s,phase='in_transit',pickup_manifest=%s
+                       WHERE order_id=%s""",(actor,Jsonb(data["items"]),o["id"]))
+    else:
+        cur.execute("UPDATE delivery_task SET holder_id=%s,phase='in_transit' WHERE order_id=%s",(actor,o["id"]))
     if initial_shop:
         return "shop_pickup"
     return "physical_transfer" if o["holder_id"] else "godown_pickup"

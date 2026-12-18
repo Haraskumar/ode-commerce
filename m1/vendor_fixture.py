@@ -9,14 +9,16 @@ OFFERS = "/v1/vendor/offers"
 
 
 class Shop:
-    def __init__(self):
+    def __init__(self, *, label="Fixture shop", sku=None, price=7500):
         with fixture_db() as db:
             self.actor = insert(db, "principal", enabled=True)
-            self.seller = insert(db, "seller", label="Fixture shop", own_stock=False)
+            self.seller = insert(db, "seller", label=label, own_stock=False)
             self.grant = insert(db, "vendor_grant", principal_id=self.actor, seller_id=self.seller)
-            product = insert(db, "product", label="Fixture partner pack")
-            self.sku = insert(db, "sku", product_id=product, pack="1 unit", requires_expiry=False)
-            self.offer = insert(db, "offer", sku_id=self.sku, seller_id=self.seller, unit_paise=7500,
+            if sku is None:
+                product = insert(db, "product", label="Fixture partner pack")
+                sku = insert(db, "sku", product_id=product, pack="1 unit", requires_expiry=False)
+            self.sku = sku
+            self.offer = insert(db, "offer", sku_id=sku, seller_id=self.seller, unit_paise=price,
                                 eligible=True)
         self.client = Client(**{"ode.staff_actor": SyntheticStaff(self.actor), "ode.clock": lambda: NOW})
 

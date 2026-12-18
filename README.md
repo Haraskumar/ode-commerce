@@ -8,7 +8,7 @@ ODE Commerce is a planned doorstep delivery service for households in Ode, Anand
 
 A customer places one order with one checkout and one delivery fee. ODE sells and bills for its own stock. Each partner shop sells and bills for its own items. The customer can find all seller bills on the same order page.
 
-For a single partner item, a rider can collect the prepared item from the shop and deliver it directly. For a multi-item order involving a partner, the team brings the partner items to the godown, packs the complete order and assigns one rider for doorstep delivery. Customers see the possible partner preparation delay before paying.
+For one eligible partner shop, a rider can collect all prepared items and quantities together and deliver directly. Multi-seller baskets require godown consolidation and are not enabled in this checkout. Customers see the possible partner preparation delay before paying.
 
 ## Where to start
 
@@ -60,7 +60,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\setup-m1
 
 Open **https://127.0.0.1:8765/** on the same computer. Each run creates a fresh loopback database and a one-day self-signed TLS certificate; it installs no trusted CA. If your browser warns, compare the certificate's SHA-256 fingerprint with this run's console output before accepting a local exception for this origin. Do not disable certificate checks globally. If browser policy prohibits an exception, use the automated smoke command instead. Only one demo can use port 8765 at a time.
 
-Request the code for the displayed fictional number, enter it, verify, browse and quote, place the ₹130 COD order, retry it, then log out. The page shows the local **fictional** code only; it does not send SMS. The final read must be denied. The checkout clock advances from the in-hours fixture time, not a frozen session lifetime. Press Ctrl+C to stop the server. Restart for a fresh household/stock fixture.
+Request and verify the displayed fictional code, enter fictional doorstep/contact details (or select a saved address), select **ODE godown** or **Partner shop**, browse the available packs, then review the seller, delivery fee, total and estimate before placing one COD order. The partner fixture is ₹75 goods + ₹20 delivery and explicitly pending shop acceptance. Keep the order reference to track it. If a submitted checkout loses its reply, reload the same tab and recover the original intent. This browser has no shop/rider login. Run the same runner with `two-vendor-smoke` to follow each browser purchase through its own shop, the shared rider, proof and cash close. Operator identities remain confined to a separate local process. No SMS is sent or money collected. Press Ctrl+C to stop. See [pilot gaps, exception handling and the restore drill](docs/OPERATIONS.md).
 
 ```powershell
 # Run after stopping the interactive demo. Each command owns and stops its cluster.

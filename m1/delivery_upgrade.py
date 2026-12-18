@@ -1,5 +1,7 @@
 """One-way upgrade rehearsal on the runner's newly created, empty database only."""
+import os
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.core.management import call_command
 
@@ -9,7 +11,7 @@ from .partner_fixture import PartnerJourney
 
 from .delivery_fixture import DeliveryOrder
 from .vendor_fixture import Shop
-from .packing_fixture import PackingOrder, checked, fixture_db
+from .packing_fixture import PackingOrder, checked, fixture_db, post
 
 
 # Only the historical 0010 fixture uses this pre-direct SQL projection.
@@ -96,14 +98,71 @@ def main():
             (order,j.shop.actor,NOW,NOW,NOW))
         db.execute("UPDATE purchase SET state='confirmed',fulfilment_version=2 WHERE id=%s",(order,))
     before = snapshot()
+    call_command("migrate","m1","0016",interactive=False)
+    if snapshot()!=before:
+        raise AssertionError("Earlier migration changed order history")
+    from .direct_fixture import journey
+    with fixture_db() as db:
+        if db.execute("SELECT EXISTS(SELECT FROM shop_ready) OR EXISTS(SELECT FROM shop_release)").fetchone()[0]:
+            raise AssertionError("Earlier migration invented shop custody")
+    journey(addressed=False)
+    # 0016 admitted individual lines from both sources; later readers must not
+    # mistake a preserved mixed cart for a single eligible partner.
+    historical = PartnerJourney()
+    checked(historical.shop.report(0,2),200)
+    buyer = historical.buyer
+    mixed = checked(historical.add(buyer,historical.cart(buyer)),200)
+    with fixture_db() as db:
+        db.execute("INSERT INTO cart_item(cart_id,offer_id,qty) VALUES (%s,%s,1)",
+                   (mixed["cartId"],historical.site.offer))
+        receipts = db.execute("SELECT ref,order_id,rider_id,amount_paise FROM cod_collection ORDER BY ref").fetchall()
+        handovers = db.execute("SELECT ref,collection_ref,manager_id,actual_paise FROM cash_ack ORDER BY ref").fetchall()
+        ready_before = db.execute("SELECT order_id,offer_id FROM shop_ready ORDER BY order_id").fetchall()
+        release_before = db.execute("SELECT order_id,assignment_version FROM shop_release ORDER BY order_id").fetchall()
+    before = snapshot()
+    call_command("migrate","m1","0018",interactive=False)
+    if snapshot()!=before:
+        raise AssertionError("Address migration changed earlier order facts")
+    # Populate a real legacy DPAPI record on its original Windows identity. Do not rewrite it.
+    from .addresses import protect
+    legacy_id = uuid4()
+    legacy = protect(b'{"address":"Historical fixture"}')
+    with fixture_db() as db:
+        db.execute("INSERT INTO customer_destination VALUES (%s,%s,%s,'synthetic-ode',1,true,%s)",
+                   (legacy_id,historical.site.customer,historical.site.site,legacy))
+    def addressed_checkout(address_id, qty):
+        cart = checked(historical.add(buyer,historical.cart(buyer),qty=qty),200)
+        quote = checked(post(buyer,"/v1/address-quotes",{"cartId":cart["cartId"],"cartVersion":cart["cartVersion"],
+            "delivery":"immediate","locality":"synthetic-ode","addressId":str(address_id),"addressVersion":1}),201)
+        receipt = checked(historical.submit(buyer,quote,str(address_id)),201)
+        return quote["quoteId"], receipt["orderId"]
+
+    legacy_quote, legacy_order = addressed_checkout(legacy_id,1)
+    before = snapshot()
+    call_command("migrate","m1","0020",interactive=False)
+    with fixture_db() as db:
+        # Reproduce the old runner's explicit grants, absent on a fresh migration-only database.
+        db.execute("""GRANT EXECUTE ON FUNCTION m5_owner_stop(uuid,uuid),m5_rider_destination(uuid,uuid),
+            m6_owner_stop(uuid,uuid),m6_rider_destination(uuid,uuid) TO ode_checkout""")
     call_command("migrate", interactive=False)
     call_command("migrate", interactive=False)
     if snapshot() != before or checked(delivered.manager.get(delivered.orders + "/cash"), 200) != cash_before:
         raise AssertionError("Upgrade changed orders or COD ledger")
     with fixture_db() as db:
-        for table in ("shop_ready","shop_release"):
-            if db.execute(f"SELECT EXISTS (SELECT FROM {table})").fetchone()[0]:
-                raise AssertionError("Upgrade invented shop packing or pickup")
+        if (receipts!=db.execute("SELECT ref,order_id,rider_id,amount_paise FROM cod_collection ORDER BY ref").fetchall()
+            or handovers!=db.execute("SELECT ref,collection_ref,manager_id,actual_paise FROM cash_ack ORDER BY ref").fetchall()
+            or ready_before!=db.execute("SELECT order_id,offer_id FROM shop_ready ORDER BY order_id").fetchall()
+            or release_before!=db.execute("SELECT order_id,assignment_version FROM shop_release ORDER BY order_id").fetchall()):
+            raise AssertionError("0016 upgrade changed custody or COD receipts")
+        frozen = db.execute("SELECT quote_id::text,address_id,version,sealed FROM quote_destination").fetchall()
+        if frozen!=[(legacy_quote,legacy_id,1,legacy)] or db.execute(
+                "SELECT id,sealed FROM customer_destination").fetchall()!=[(legacy_id,legacy)]:
+            raise AssertionError("Upgrade changed historical address or quote snapshot")
+        for projection in ("m5_owner_stop","m5_rider_destination","m6_owner_stop","m6_rider_destination"):
+            allowed = db.execute("SELECT has_function_privilege('ode_checkout',%s,'execute')",
+                                 (projection+"(uuid,uuid)",)).fetchone()[0]
+            if allowed != projection.startswith("m6_"):
+                raise AssertionError("Incorrect stop projection grants after 0020 upgrade")
         if db.execute("SELECT outcome,version,hold_detail FROM partner_decision WHERE order_id=%s",
                       (order,)).fetchone() != ("accepted",2,None):
             raise AssertionError("Earlier partner acceptance was changed")
@@ -111,10 +170,33 @@ def main():
                             (delivered.id,)).fetchone()
         if parent != (delivered.id,None):
             raise AssertionError("Existing task lost its godown packing parent")
+    stop = "/v1/orders/"+legacy_order+"/destination"
+    if checked(buyer.get(stop),503)!={"error":"destination_protection_unavailable"}:
+        raise AssertionError("Legacy destination did not fail closed")
+    with patch.dict(os.environ,ODE_ADDRESS_LEGACY_DPAPI="original-user"):
+        if checked(buyer.get(stop),200)["address"]!="Historical fixture":
+            raise AssertionError("Original-host legacy compatibility failed")
+    current = checked(buyer.get("/v1/carts/"+mixed["cartId"]),200)
+    if not current["estimate"]["requiresConsolidation"] or checked(historical.quote(buyer,current),409)!={
+            "error":"godown_consolidation_required"}:
+        raise AssertionError("Historical mixed cart incorrectly eligible for direct delivery")
+    with fixture_db() as db:
+        db.execute("UPDATE partner_verified_stock SET units=2 WHERE offer_id=%s",(historical.shop.offer,))
+    address = uuid4()
+    checked(buyer.put("/v1/addresses/"+str(address),{"expectedVersion":0,"saved":False,
+        "siteId":str(historical.site.site),"locality":"synthetic-ode","address":"New fixture",
+        "landmark":"","contact":"Knock"},content_type="application/json"),200)
+    _, new_order = addressed_checkout(address,2)
+    if checked(buyer.get("/v1/orders/"+new_order+"/destination"),200)["address"]!="New fixture":
+        raise AssertionError("New destination did not round trip")
+    checked(historical.reply(new_order),200)
+    checked(post(historical.shop.client,"/v1/vendor/requests/"+new_order+"/ready",{"expectedVersion":2,
+        "packedAndChecked":True,"items":[{"offerId":str(historical.shop.offer),"quantity":2}]}),200)
     offer, = checked(shop.client.get("/v1/vendor/offers"), 200)["offers"]
     if (offer["indicativeQuantity"], offer["version"]) != (3, 1):
         raise AssertionError("Upgrade changed a shop's actual report")
-    print("Populated 0013 to 0016 plus replay preserved accepted unit, packing parent and COD ledger; no fabricated shop custody.")
+    print("Populated upgrade through 0021: preserved orders, custody, cash and legacy snapshots; "
+          "grants, mixed cart, new encrypted checkout, multi-unit packing and replay passed.")
 
 
 if __name__=="__main__":

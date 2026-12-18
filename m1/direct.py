@@ -1,13 +1,14 @@
 """Shop packing and physical release on the single accepted direct route."""
 from django.db import connection, transaction
+from psycopg.types.json import Jsonb
 
 from . import partner
 from .checkout import Denied, first
 
 
-def supply(cur, actor, order, offer):
+def supply(cur, actor, order, items):
     request = partner.scoped_request(cur, actor, order)
-    if str(request["offer_id"]) != offer:
+    if partner.manifest(partner.goods(cur,[order])[order]) != items:
         raise Denied(409,"item_mismatch")
     stock = partner.lock_supply(cur, order, actor)
     if not stock["listed"] or not first(cur,"SELECT * FROM m4_service_terms(%s,%s)",
@@ -17,10 +18,10 @@ def supply(cur, actor, order, offer):
 
 
 @transaction.atomic
-def ready(actor, order, expected, offer, key, clock):
+def ready(actor, order, expected, items, key, clock):
     with connection.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(f"{actor}:shop-ready:{key}",))
-        request = supply(cur, actor, order, offer)
+        request = supply(cur, actor, order, items)
         prior = first(cur,"SELECT order_id,version FROM shop_ready WHERE actor_id=%s AND command_key=%s",(actor,key))
         if prior:
             if str(prior["order_id"]) != order or prior["version"] != expected+1:
@@ -30,10 +31,14 @@ def ready(actor, order, expected, offer, key, clock):
                     or request["fulfilment_version"] != expected):
                 raise Denied(409,"packing_not_ready")
             # Zero free units is normal: the last unit is already claimed by this order.
-            if not first(cur,"SELECT units FROM partner_free_stock WHERE offer_id=%s AND units>=0",(offer,)):
+            if first(cur,"""SELECT 1 FROM order_line l LEFT JOIN partner_free_stock s USING(offer_id)
+                WHERE order_id=%s AND coalesce(s.units,-1)<0 LIMIT 1""",(order,)):
                 raise Denied(409,"packing_not_ready")
-            cur.execute("""INSERT INTO shop_ready(order_id,actor_id,command_key,offer_id,quantity,version,packed_at)
-                VALUES (%s,%s,%s,%s,1,%s,%s)""",(order,actor,key,offer,expected+1,clock()))
+            multi = len(items)>1 or items[0]["quantity"]!=1
+            cols,values = (",manifest",",%s") if multi else ("","")
+            cur.execute(f"""INSERT INTO shop_ready(order_id,actor_id,command_key,offer_id,quantity,version,packed_at{cols})
+                VALUES (%s,%s,%s,%s,%s,%s,%s{values})""",(order,actor,key,request["offer_id"],items[0]["quantity"],
+                       expected+1,clock(),*((Jsonb(items),) if multi else ())))
             cur.execute("UPDATE purchase SET state='packed',fulfilment_version=%s WHERE id=%s",(expected+1,order))
         return {"orderId":order,"version":expected+1,"state":"packed","partnerState":"ready"}
 
@@ -51,15 +56,16 @@ def collection(actor, order):
         task = assignment(cur,order)
         if not task or request["state"]!="packed" or task["phase"]!="assigned" or task["holder_id"]:
             raise Denied(409,"no_shop_collection")
-        return {"orderId":order,"offerId":request["offer_id"],"quantity":1,
+        items = partner.manifest(partner.goods(cur,[order])[order])
+        return {"orderId":order,**partner.project_items(items),
                 "riderId":task["rider_id"],"version":request["fulfilment_version"]}
 
 
 @transaction.atomic
-def release(actor, order, expected, offer, rider, key, clock):
+def release(actor, order, expected, items, rider, key, clock):
     with connection.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(f"{actor}:shop-release:{key}",))
-        request = supply(cur,actor,order,offer)
+        request = supply(cur,actor,order,items)
         task = assignment(cur,order)
         if not task or str(task["rider_id"])!=rider:
             raise Denied(409,"assignment_changed")
@@ -75,10 +81,13 @@ def release(actor, order, expected, offer, rider, key, clock):
             if (request["state"]!="packed" or task["phase"]!="assigned" or task["holder_id"]
                     or request["fulfilment_version"]!=expected):
                 raise Denied(409,"shop_collection_closed")
-            cur.execute("""INSERT INTO shop_release(order_id,assignment_version,rider_id,actor_id,command_key,
-                offer_id,version,handed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            multi = len(items)>1 or items[0]["quantity"]!=1
+            cols,values = (",manifest",",%s") if multi else ("","")
+            cur.execute(f"""INSERT INTO shop_release(order_id,assignment_version,rider_id,actor_id,command_key,
+                offer_id,version,handed_at{cols}) VALUES (%s,%s,%s,%s,%s,%s,%s,%s{values})
                 ON CONFLICT(order_id,assignment_version) DO NOTHING""",
-                (order,task["assignment_version"],rider,actor,key,offer,expected+1,clock()))
+                (order,task["assignment_version"],rider,actor,key,request["offer_id"],expected+1,clock(),
+                 *((Jsonb(items),) if multi else ())))
             if not cur.rowcount:
                 raise Denied(409,"already_handed_over")
             cur.execute("UPDATE purchase SET fulfilment_version=%s WHERE id=%s",(expected+1,order))

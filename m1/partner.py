@@ -1,4 +1,4 @@
-"""Single-unit direct partner COD. No lot reservation or money movement on a shop reply."""
+"""Single-shop direct partner COD. No lot reservation or money movement on a shop reply."""
 import hashlib
 import json
 from datetime import timedelta
@@ -19,15 +19,17 @@ DELAY_NOTICE = DELAY_NOTICES["en"]
 def sourcing(cur, items, site):
     if not any(not item["own_stock"] for item in items):
         return None
-    if len(items) != 1 or items[0]["qty"] != 1:
-        raise Denied(409, "unsupported_partner_basket")
+    if any(i["own_stock"] or i["seller"] != items[0]["seller"] for i in items):
+        raise Denied(409, "godown_consolidation_required")
     item = items[0]
     terms = first(cur, """SELECT * FROM m4_service_terms(%s,%s)""", (site, item["seller"]))
-    if not item["listed"] or not terms:
+    if not all(i["listed"] for i in items) or not terms:
         raise Denied(409, "refresh_cart")
     # live_items has already locked this offer against reports and competing accepts.
-    stock = first(cur, "SELECT units FROM partner_availability WHERE offer_id=%s", (item["offer"],))
-    if not stock or stock["units"] < 1:
+    stock = rows(cur,"SELECT offer_id,units FROM partner_availability WHERE offer_id=ANY(%s)",
+                 ([i["offer"] for i in items],))
+    available = {r["offer_id"]:r["units"] for r in stock}
+    if any(available.get(i["offer"],0)<i["qty"] for i in items):
         raise Denied(409, "refresh_stock")
     return {"route":"shop_direct", "prepEstimateMinutes":terms["prep_minutes"],
             "responseMinutes":terms["response_minutes"], "notice":DELAY_NOTICE}
@@ -61,6 +63,26 @@ def summary(row, now):
             "partnerState":current_outcome(row, now), "respondBy":row["respond_by"]}
 
 
+def goods(cur, orders):
+    grouped = {}
+    for line in rows(cur,"""SELECT l.order_id,l.offer_id AS "offerId",c.qty AS quantity,
+        l.product_label AS name,l.pack_label AS pack,c.unit_paise AS "unitPaise"
+        FROM order_line l JOIN charge c ON c.line_id=l.id JOIN revision v ON v.id=c.revision_id AND v.seq=1
+        WHERE l.order_id=ANY(%s::uuid[]) ORDER BY l.order_id,l.offer_id""",(orders,)):
+        grouped.setdefault(str(line.pop("order_id")),[]).append(line | {"offerId":str(line["offerId"])})
+    return grouped
+
+
+def manifest(lines):
+    return [{"offerId":l["offerId"],"quantity":l["quantity"]} for l in lines]
+
+
+def project_items(lines):
+    if len(lines)==1 and lines[0]["quantity"]==1:
+        return lines[0]
+    return {"items":lines}
+
+
 @transaction.atomic
 def queue(actor, after, clock, exceptions=False):
     with connection.cursor() as cur:
@@ -76,8 +98,17 @@ def queue(actor, after, clock, exceptions=False):
         page = rows(cur, REQUEST + where + " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",
                     (*params, after, after))
         now = clock()
-        return {"requests":[summary(row, now) | ({"holdDetail":row["hold_detail"]} if exceptions and row["hold_detail"] else {})
-                            for row in page[:50]], "next":page[49]["id"] if len(page)>50 else None}
+        contents = goods(cur,[row["id"] for row in page[:50]])
+        requests = []
+        for row in page[:50]:
+            result = summary(row,now)
+            for field in ("offerId","quantity","name","pack","unitPaise"):
+                result.pop(field)
+            result.update(project_items(contents[str(row["id"])]))
+            if exceptions and row["hold_detail"]:
+                result["holdDetail"] = row["hold_detail"]
+            requests.append(result)
+        return {"requests":requests,"next":page[49]["id"] if len(page)>50 else None}
 
 
 def scoped_request(cur, actor, order):
@@ -120,15 +151,18 @@ def decide(actor, order, operation, expected, minutes, key, clock):
             raise Denied(409,"stale_request")
         offer = lock_supply(cur, order, actor)
         service = first(cur,"SELECT * FROM m4_service_terms(%s,%s)",(request["site_id"],request["seller_id"]))
-        stock = first(cur,"""SELECT a.units, v.units AS verified FROM partner_availability a
-            LEFT JOIN partner_free_stock v ON v.offer_id=a.offer_id WHERE a.offer_id=%s""",(request["offer_id"],))
+        short = first(cur,"""SELECT 1 FROM order_line l JOIN purchase p ON p.id=l.order_id
+            JOIN charge c ON c.line_id=l.id AND c.revision_id=p.effective_revision_id
+            LEFT JOIN partner_availability a ON a.offer_id=l.offer_id
+            LEFT JOIN partner_free_stock v ON v.offer_id=l.offer_id WHERE l.order_id=%s AND
+            (coalesce(v.units,0)<c.qty OR coalesce(a.units,0)<c.qty) LIMIT 1""",(order,))
         now = clock()
         ready = eta = hold_detail = None
         if now >= request["respond_by"]:
             outcome = "late"
         elif operation == "decline":
             outcome = "declined"
-        elif not service or not offer["listed"] or not stock or min(stock["units"],stock["verified"] or 0) < 1:
+        elif not service or not offer["listed"] or short:
             outcome = "stock_shortage"
             hold_detail = "service_withdrawn" if not service else "offer_unlisted" if not offer["listed"] else None
         else:

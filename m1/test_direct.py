@@ -155,6 +155,43 @@ class DirectTests(unittest.TestCase):
         from .direct_fixture import journey
         self.assertEqual(journey(), (9500,9000,500))
 
+    def test_manager_followup_is_scoped_read_only_and_tracks_custody(self):
+        queue = "/v1/staff/direct-followup"
+        manager_id,manager = staff(self.j.site,"manager")
+        other = staff(Basket(prepare_cart=False),"manager")[1]
+        rider_id,rider = staff(self.j.site,"rider")
+        orders = "/v1/staff/delivery/orders/"+self.order
+        tasks = "/v1/staff/delivery/tasks/"+self.order
+        unit = {"offerId":self.fields["offerId"], "quantity":1}
+        self.accept()
+        checked(self.ready(),200)
+        checked(post(manager,orders+"/assign",{"expectedVersion":3,"riderId":str(rider_id)}),200)
+        self.assertEqual(checked(manager.get(queue),200)["cases"], [])
+        checked(post(self.j.shop.client,self.path+"/collection",unit | {"expectedVersion":4,
+                     "riderId":str(rider_id),"handedOver":True}),200)
+        case, = checked(manager.get(queue),200)["cases"]
+        self.assertEqual(set(case),{"orderId","siteId","version","assignedRiderId","recordedHolderId",
+                                    "kind","since","reason"})
+        self.assertEqual((case["orderId"],case["kind"],case["recordedHolderId"],case["version"]),
+                         (self.order,"awaiting_pickup_receipt",None,5))
+        self.assertEqual(checked(manager.get(queue,{"after":self.order}),200)["cases"], [])
+        checked(post(manager,queue,{}),405)
+        self.assertEqual(checked(other.get(queue),200)["cases"],[])
+        checked(rider.get(queue),403)
+        checked(self.j.shop.client.get(queue),403)
+        checked(self.j.buyer.get(queue),401)
+        checked(post(rider,tasks+"/shop-pickup",unit | {"expectedVersion":5,"received":True}),200)
+        self.assertEqual(checked(manager.get(queue),200)["cases"], [])
+        checked(post(rider,tasks+"/fail",{"expectedVersion":6,"reason":"customer_unavailable"}),200)
+        case, = checked(manager.get(queue),200)["cases"]
+        self.assertEqual((case["kind"],case["reason"],case["recordedHolderId"]),
+                         ("failed_delivery","customer_unavailable",str(rider_id)))
+        checked(post(manager,orders+"/reattempt",{"expectedVersion":7}),200)
+        self.assertEqual(checked(manager.get(queue),200)["cases"], [])
+        with fixture_db() as db:
+            db.execute("UPDATE staff_grant SET ended_at=now() WHERE principal_id=%s",(manager_id,))
+        checked(manager.get(queue),403)
+
     def test_ready_wins_cancel(self):
         self.accept()
         a,b = observe_overlap(self,direct,"supply",self.ready,self.cancel)

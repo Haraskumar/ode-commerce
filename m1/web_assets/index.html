@@ -18,12 +18,41 @@
       <button type="button" id="verify" disabled>Verify code</button>
     </section>
     <section>
-      <h2>Own-stock COD order</h2>
-      <button type="button" id="quote" disabled>Browse and quote one pack</button>
+      <h2>Delivery destination</h2>
+      <fieldset id="destination" disabled>
+        <label>Saved address <select id="saved-address"><option value="">New address</option></select></label>
+        <button type="button" id="remove-address" disabled>Remove selected saved address</button>
+        <label>House and street <input id="address" maxlength="240" autocomplete="off" required></label>
+        <label>Service locality <input id="locality" maxlength="128" value="synthetic-ode" required></label>
+        <label>Landmark (optional) <input id="landmark" maxlength="120" autocomplete="off"></label>
+        <label>Contact number or delivery instructions <input id="contact" maxlength="120" autocomplete="off" required></label>
+        <label><input type="checkbox" id="remember"> Save these details for another order</label>
+      </fieldset>
+    </section>
+    <section>
+      <h2>Order · cash on delivery</h2>
+      <label>Source <select id="source" disabled>
+        <option value="godown">ODE godown</option><option value="partner">Partner shop</option>
+      </select></label>
+      <button type="button" id="browse" disabled>Show available items</button>
+      <label>Item <select id="offer" disabled></select></label>
+      <label>Quantity <input type="number" id="qty" value="1" min="1" step="1"></label>
+      <button type="button" id="add-line" disabled>Add to cart</button>
+      <output id="cart-lines"></output>
+      <button type="button" id="reset-cart" disabled>Start a new cart</button>
+      <button type="button" id="quote" disabled>Get quote</button>
       <p><output id="bill">No quote</output></p>
       <button type="button" id="submit" disabled>Place order</button>
       <button type="button" id="retry" disabled>Retry same checkout</button>
-      <button type="button" id="logout" disabled>Log out and check order access</button>
+    </section>
+    <section>
+      <h2>Track your order</h2>
+      <label>Order reference <input id="reference" maxlength="36" autocomplete="off"></label>
+      <button type="button" id="refresh" disabled>Check order status</button>
+      <output id="tracking"></output>
+      <button type="button" id="proof" disabled>Show my delivery code</button>
+      <output id="delivery-code"></output>
+      <button type="button" id="logout" disabled>Log out</button>
     </section>
     <p role="status" id="status">Starting…</p>
   </main>

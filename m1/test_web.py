@@ -1,5 +1,6 @@
 """Browser transport contracts with Django's CSRF checks enabled (not a real browser)."""
 from datetime import timedelta
+from uuid import uuid4
 from copy import deepcopy
 import json
 import unittest
@@ -30,6 +31,15 @@ class Browser:
             headers["HTTP_X_CSRFTOKEN"] = self.csrf if csrf is True else csrf
         return self.client.generic(method, path, json.dumps(data),
                                    content_type="application/json", secure=True, **headers)
+
+    def destination(self, site):
+        key = str(uuid4())
+        response = self.send("PUT","/v1/addresses/"+key,{"siteId":str(site),"locality":"synthetic-ode",
+            "address":"Fictional house A","landmark":"","contact":"Knock on the blue door",
+            "saved":False,"expectedVersion":0})
+        if response.status_code != 200:
+            raise AssertionError(f"destination failed: {response.status_code}")
+        return {"addressId":key,"addressVersion":response.json()["version"]}
 
     def login(self, phone):
         sent = self.send("POST", "/v1/auth/customer/challenges", {"phone":phone,"purpose":LOGIN})
@@ -113,8 +123,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual(b.send("POST",cart_path+"/items",add).status_code,404)
         self.assertEqual(a.send("POST",cart_path+"/items",add).status_code,200)
         request = {"cartId":cart["cartId"],"cartVersion":2,"delivery":"immediate","locality":"synthetic-ode"}
-        self.assertEqual(b.send("POST","/v1/quotes",request).status_code,404)
-        quote = a.send("POST","/v1/quotes",request).json()
+        self.assertEqual(a.send("POST","/v1/quotes",request).status_code,409)
+        request.update(a.destination(fixture.site))
+        self.assertEqual(b.send("POST","/v1/address-quotes",request).status_code,404)
+        quote = a.send("POST","/v1/address-quotes",request).json()
         self.assertEqual(b.get("/v1/quotes/"+quote["quoteId"]).status_code,404)
         command = {"quoteId":quote["quoteId"],"cartVersion":2,"method":"cod"}
         def checkout(browser):
@@ -188,7 +200,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual((removed.status_code, removed.json()["items"]), (200, []))
             cart = post(items, {"offerId": str(fixture.offer), "quantity": 1,
                                 "cartVersion": removed.json()["cartVersion"]})
-        quote = post("/v1/quotes", {"cartId": cart["cartId"], "cartVersion": cart["cartVersion"],
+        quote = post("/v1/address-quotes", {**browser.destination(fixture.site), "cartId": cart["cartId"], "cartVersion": cart["cartVersion"],
                                    "delivery": "immediate", "locality": "synthetic-ode"})
         return {"quoteId": quote["quoteId"], "cartVersion": quote["cartVersion"], "method": "cod"}
 

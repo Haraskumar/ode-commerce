@@ -2,13 +2,13 @@
 import json
 from datetime import timedelta
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from psycopg.types.json import Jsonb
 
 from . import partner
 
 from .checkout import (IST, MIN_TRAVEL, POLICY, Denied, allowed_items, feasible_delivery,
-                       first, live_items, locked_slot, make_terms, plan_holds, rows)
+                       first, immediate_fee, live_items, locked_slot, make_terms, plan_holds, rows)
 
 # Synthetic clock inputs only; not approved production expiry or ETA policies.
 QUOTE_LIFETIME = timedelta(minutes=5)
@@ -74,7 +74,7 @@ PRODUCTS = """
 """
 DISPLAY = """
     SELECT o.id, COALESCE(nullif(p.names->>%s,''),p.label) AS label, p.category, p.brand,
-           k.variant,k.pack,p.image_path,o.mrp_paise,o.unit_paise,o.eligible,s.label AS seller,a.units
+           k.variant,k.pack,p.image_path,o.mrp_paise,o.unit_paise,o.eligible,s.label AS seller,s.id AS seller_id,a.units
 """
 
 
@@ -88,7 +88,7 @@ PARTNER_PRODUCTS = """
     JOIN partner_availability a ON a.offer_id=o.id
     WHERE t.id=%s
 """
-PARTNER_DISPLAY = DISPLAY + ',ps.prep_minutes,ps.response_minutes,s.id AS seller_id '
+PARTNER_DISPLAY = DISPLAY + ',ps.prep_minutes,ps.response_minutes '
 
 
 def partner_item(cur, site, offer):
@@ -142,10 +142,17 @@ def catalogue(site_id, now, *, lang, limit, after=None, query="", category="", o
         if partner_source:
             # Different shops may have different response and prep estimates.
             estimate = None
+            local = now.astimezone(IST)
+            opening = local.replace(hour=6,minute=0,second=0,microsecond=0)
+            closing = opening.replace(hour=22)
+            windows = rows(cur,"""SELECT starts_at,ends_at FROM slot WHERE zone_id=%s AND NOT closed
+                AND booked<capacity AND starts_at>=%s AND ends_at<=%s AND ends_at>%s
+                ORDER BY greatest(starts_at,%s),ends_at,id""",(site["zone_id"],opening,closing,now,now+DISPLAY_LEAD)
+            ) if opening<=now<closing else []
             for item in page:
-                duration = timedelta(minutes=item["prep_minutes"] + item["response_minutes"]) + MIN_TRAVEL
-                window = immediate_slot(cur, site["zone_id"], now, duration)
-                item["partner_eta"] = max(window["starts_at"], now + duration).astimezone(IST).isoformat() if window else None
+                earliest = now + timedelta(minutes=item["prep_minutes"] + item["response_minutes"]) + MIN_TRAVEL
+                window = next((s for s in windows if s["ends_at"]>earliest),None)
+                item["partner_eta"] = max(window["starts_at"],earliest).astimezone(IST).isoformat() if window else None
         if offer:
             if not page:
                 raise Denied(404, "not_found")
@@ -181,9 +188,13 @@ def cart_view(cur, cart, now):
         available = rows(cur, DISPLAY + PRODUCTS + " AND o.id=ANY(%s)",
                          ("en", now.astimezone(IST).date(), cart["site_id"], [l["offer_id"] for l in lines]))
         offers = {r["id"]: r for r in available}
+        missing = [l["offer_id"] for l in lines if l["offer_id"] not in offers]
+        if missing:
+            partners = rows(cur,PARTNER_DISPLAY + PARTNER_PRODUCTS + " AND o.id=ANY(%s)",("en",cart["site_id"],missing))
+            offers.update((r["id"],r) for r in partners)
     output = []
     for line in lines:
-        item = offers.get(line["offer_id"]) or partner_item(cur, cart["site_id"], line["offer_id"])
+        item = offers.get(line["offer_id"])
         warnings = []
         if not item or item["units"] < line["qty"]:
             warnings.append("unavailable_quantity")
@@ -192,8 +203,15 @@ def cart_view(cur, cart, now):
             warnings.append("terms_changed")
         output.append({"offerId": line["offer_id"], "quantity": line["qty"], "warnings": warnings,
                        "current": public_item(item) if item else None})
+    summary = {}
+    if output and all(line["current"] and not line["warnings"] for line in output):
+        amounts = [line["quantity"]*line["current"]["unitPaise"] for line in output]
+        fee = immediate_fee(sum(amount for amount,line in zip(amounts,output) if line["current"]["feeEligible"]))
+        needs_godown = len({item["seller_id"] for item in offers.values()})>1
+        summary = {"goodsPaise":sum(amounts),"feePaise":fee,"payablePaise":sum(amounts)+fee,
+                   "requiresConsolidation":needs_godown}
     return {"cartId": cart["id"], "siteId": cart["site_id"], "cartVersion": cart["version"],
-            "consumed": cart["consumed"], "items": output, "currency": "INR"}
+            "consumed": cart["consumed"], "items": output, "currency": "INR","estimate":summary}
 
 
 @transaction.atomic
@@ -244,18 +262,24 @@ def edit_line(actor, cart_id, offer, version, action, quantity, now):
             if not item:
                 raise Denied(404, "not_found")
             desired = quantity + (existing["qty"] if existing and action == "POST" else 0)
-            other_lines = first(cur, """SELECT count(*) AS n, bool_or(NOT s.own_stock) AS partner
-                FROM cart_item i JOIN offer o ON o.id=i.offer_id JOIN seller s ON s.id=o.seller_id
-                WHERE i.cart_id=%s AND i.offer_id<>%s""", (cart_id, offer))
-            if other_lines["partner"] or ("prep_minutes" in item and (other_lines["n"] or desired != 1)):
+            if first(cur,"""SELECT 1 FROM cart_item i JOIN offer o ON o.id=i.offer_id
+                JOIN offer incoming ON incoming.id=%s WHERE i.cart_id=%s AND o.seller_id<>incoming.seller_id LIMIT 1""",
+                     (offer,cart_id)):
                 raise Denied(409, "unsupported_partner_basket")
             if desired > MAX_QUANTITY or desired > item["units"]:
                 raise Denied(409, "unavailable_quantity")
-            cur.execute("""INSERT INTO cart_item(cart_id,offer_id,qty,seen_unit_paise,seen_eligible)
-                           VALUES (%s,%s,%s,%s,%s) ON CONFLICT(cart_id,offer_id) DO UPDATE SET
-                           qty=excluded.qty,seen_unit_paise=excluded.seen_unit_paise,
-                           seen_eligible=excluded.seen_eligible""",
-                        (cart_id, offer, desired, item["unit_paise"], item["eligible"]))
+            try:
+                with transaction.atomic():
+                    cur.execute("""INSERT INTO cart_item(cart_id,offer_id,qty,seen_unit_paise,seen_eligible)
+                                   VALUES (%s,%s,%s,%s,%s) ON CONFLICT(cart_id,offer_id) DO UPDATE SET
+                                   qty=excluded.qty,seen_unit_paise=excluded.seen_unit_paise,
+                                   seen_eligible=excluded.seen_eligible""",
+                                (cart_id, offer, desired, item["unit_paise"], item["eligible"]))
+            except IntegrityError as exc:
+                cause = exc.__cause__
+                if cause.sqlstate != "23514" or cause.diag.constraint_name != "cart_item_seller_scope":
+                    raise
+                raise Denied(409, "refresh_cart") from None
         cart["version"] = first(cur, "UPDATE cart SET version=version+1 WHERE id=%s RETURNING version",
                                 (cart_id,))["version"]
         return cart_view(cur, cart, now)
@@ -279,7 +303,7 @@ def quoted_bill(q):
 
 
 @transaction.atomic
-def issue_quote(actor, cart_id, version, locality, clock):
+def issue_quote(actor, cart_id, version, locality, clock, address_id=None, address_version=None):
     with connection.cursor() as cur:
         owner, cart = owned_cart(cur, actor, cart_id)
         if owner["suspended"] or owner["prepaid_only"]:
@@ -320,14 +344,23 @@ def issue_quote(actor, cart_id, version, locality, clock):
                 or not feasible_delivery(slot, eta, now)):
             raise Denied(409, "refresh_slot")
         terms = make_terms(items, POLICY, slot) | (direct or {})
-        record = first(cur, """INSERT INTO quote(customer_id,cart_id,cart_version,policy_id,slot_id,site_id,
-                               zone_id,terms,locality,expires_at,eta)
-                               SELECT %s,%s,%s,id,%s,%s,%s,%s,%s,%s,%s FROM policy WHERE version=%s
-                               RETURNING id,cart_id,cart_version,expires_at,eta""",
-                       (owner["id"], cart_id, version, candidate["id"], site["id"], site["zone_id"],
-                        Jsonb(terms), locality, expires, eta, POLICY))
+        # The extra columns are absent only on the historical migration rehearsal path.
+        dest_cols = ",destination_id,destination_version" if address_id else ""
+        dest_values = ",%s,%s" if address_id else ""
+        destination = (address_id,address_version) if address_id else ()
+        try:
+            record = first(cur, f"""INSERT INTO quote(customer_id,cart_id,cart_version,policy_id,slot_id,site_id,
+                zone_id,terms,locality,expires_at,eta{dest_cols})
+                SELECT %s,%s,%s,id,%s,%s,%s,%s,%s,%s,%s{dest_values} FROM policy WHERE version=%s
+                RETURNING id,cart_id,cart_version,expires_at,eta""",
+                (owner["id"],cart_id,version,candidate["id"],site["id"],site["zone_id"],Jsonb(terms),locality,
+                 expires,eta,*destination,POLICY))
+        except IntegrityError as exc:
+            if exc.__cause__.diag.constraint_name == "quote_destination_match":
+                raise Denied(409,"refresh_address") from None
+            raise
         if not record:
-            raise Denied(409, "refresh_quote")
+            raise Denied(409,"refresh_quote")
         return quoted_bill({**record, "terms": terms})
 
 

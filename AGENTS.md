@@ -22,7 +22,7 @@ These rules apply to every coding assistant working in this repository. Use this
 Use the PRD for current fee tiers, eligibility, exceptions and acceptance cases. Preserve these relationships in every client and backend change:
 
 - A mixed basket has one checkout and one order-level delivery fee. ODE bills for its goods and each partner bills for its own items. Preserve seller identity through invoicing, adjustments, refunds and settlement. Leave the delivery-fee issuer open until the owner decides it.
-- A single partner item can go directly from the shop to the customer. Multi-item partner orders go through the godown for consolidation and one final rider delivery. Show the expected partner preparation delay.
+- One eligible partner shop can deliver directly for all its items and quantities. Multiple partner sellers or own-stock plus partner goods require godown consolidation and one final rider delivery. Show the expected partner preparation delay.
 - Ordinary self-service cancellation stays available until packing finishes at the godown or direct-delivery shop. Concurrent cancellation and packing completion must produce one consistent outcome.
 - Block known unavailable stock. A shortage after order receipt triggers a customer alert and a packing hold. The packer calls about the revised items, delivery fee and payable amount. Resume only after recording customer agreement.
 - A rider sees only assigned active tasks and the fields needed for the current pickup or delivery. Reassignment revokes the former rider's access. Partners see only their own lines and billing records.

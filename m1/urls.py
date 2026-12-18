@@ -13,7 +13,7 @@ from django.urls import path
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 
-from . import delivery, direct, identity, packing, partner, shopping, vendor
+from . import addresses, delivery, direct, identity, packing, partner, shopping, vendor
 from .checkout import Denied, first, submit
 from .web_config import DEMO_PHONE
 
@@ -97,13 +97,34 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
     return decorate
 
 
-def body(request, *fields):
+def body(request, *fields, manifest=False):
     if request.content_type != "application/json" or len(request.body) > 4096:
         raise ValueError("invalid request body")
     data = json.loads(request.body.decode("utf-8"), object_pairs_hook=unique_fields)
+    if manifest and isinstance(data,dict) and "items" in data:
+        fields = [f for f in fields if f not in ("offerId","quantity")] + ["items"]
+        items = data["items"]
+        if not isinstance(items,list) or not items:
+            raise ValueError("empty physical manifest")
+        for item in items:
+            if not isinstance(item,dict) or set(item)!={"offerId","quantity"}:
+                raise ValueError("invalid physical item")
+            item["offerId"] = identifier(item["offerId"])
+            positive_int(item["quantity"])
+        items.sort(key=lambda i:i["offerId"])
+        if len({i["offerId"] for i in items})!=len(items):
+            raise ValueError("duplicate physical item")
     if not isinstance(data, dict) or set(data) != set(fields):
         raise ValueError("unexpected fields")
     return data
+
+
+def physical_items(data):
+    if "items" in data:
+        return data["items"]
+    if positive_int(data["quantity"]) != 1:
+        raise ValueError("use items for multi-unit receipt")
+    return [{"offerId":identifier(data["offerId"]),"quantity":1}]
 
 
 def identifier(value):
@@ -209,13 +230,17 @@ def change_item(request, actor, clock, cart_id, offer_id):
 
 
 @api("POST")
-def quote(request, actor, clock):
-    data = body(request, "cartId", "cartVersion", "delivery", "locality")
+def quote(request, actor, clock, addressed=False):
+    fields = ["addressId","addressVersion"] if addressed else []
+    data = body(request, "cartId", "cartVersion", "delivery", "locality", *fields)
+    if settings.ODE_BROWSER_DEMO and not addressed:
+        raise Denied(409,"address_required")
     locality = data["locality"]
     if data["delivery"] != "immediate" or not valid_text(locality) or not locality.strip():
         raise ValueError("invalid delivery request")
     return 201, shopping.issue_quote(actor, identifier(data["cartId"]), positive_int(data["cartVersion"]),
-                                     locality, clock)
+                                     locality, clock, identifier(data["addressId"]) if addressed else None,
+                                     positive_int(data["addressVersion"]) if addressed else None)
 
 
 @api("GET")
@@ -354,13 +379,13 @@ def delivery_write(request, actor, clock, order_id, role, operation):
               "shop-pickup":["offerId","quantity","received"],
               "collect":["amountPaise","collectionRef"], "deliver":["proofId","code"], "reattempt":[],
               "handover":["actualPaise","collectionRef","handoverRef"]}
-    data = body(request,"expectedVersion",*fields[operation])
+    data = body(request,"expectedVersion",*fields[operation],manifest=operation=="shop-pickup")
     positive_int(data["expectedVersion"])
     for field in ("riderId","proofId","collectionRef","handoverRef","fromRiderId","offerId"):
         if field in data and not (field=="fromRiderId" and data[field] is None):
             data[field] = identifier(data[field])
-    if operation=="shop-pickup" and positive_int(data["quantity"]) != 1:
-        raise ValueError("one physical unit required")
+    if operation=="shop-pickup":
+        physical_items(data)
     if operation in ("pickup","shop-pickup") and data["received"] is not True:
         raise ValueError("physical receipt required")
     if operation=="fail" and data["reason"] not in ("customer_unavailable","customer_refused","payment_unavailable"):
@@ -429,11 +454,11 @@ def partner_reply(request, actor, clock, order_id, operation):
 
 @api("POST", staff=True)
 def shop_ready(request, actor, clock, order_id):
-    data = body(request, "offerId", "quantity", "packedAndChecked", "expectedVersion")
-    if positive_int(data["quantity"]) != 1 or data["packedAndChecked"] is not True:
+    data = body(request, "offerId", "quantity", "packedAndChecked", "expectedVersion",manifest=True)
+    if data["packedAndChecked"] is not True:
         raise ValueError("one checked packed unit required")
     return 200, direct.ready(actor, identifier(order_id), positive_int(data["expectedVersion"]),
-                             identifier(data["offerId"]), command_key(request), clock)
+                             physical_items(data), command_key(request), clock)
 
 
 @never_cache
@@ -442,14 +467,63 @@ def shop_collection(request, actor, clock, order_id):
     order = identifier(order_id)
     if request.method == "GET":
         return 200, direct.collection(actor, order)
-    data = body(request, "expectedVersion", "offerId", "quantity", "riderId", "handedOver")
-    if positive_int(data["quantity"]) != 1 or data["handedOver"] is not True:
+    data = body(request, "expectedVersion", "offerId", "quantity", "riderId", "handedOver",manifest=True)
+    if data["handedOver"] is not True:
         raise ValueError("physical shop handover required")
-    return 200, direct.release(actor, order, positive_int(data["expectedVersion"]), identifier(data["offerId"]),
+    return 200, direct.release(actor, order, positive_int(data["expectedVersion"]), physical_items(data),
                                identifier(data["riderId"]), command_key(request), clock)
 
 
+@never_cache
+@api("GET", staff=True, query=True)
+def direct_followup(request, actor, clock):
+    params = query_fields(request, {"after"})
+    after = identifier(params["after"]) if "after" in params else None
+    return 200, delivery.direct_followup(actor, after)
+
+
+@never_cache
+@api("GET",query=True)
+def address_book(request, actor, clock):
+    params = query_fields(request, {"after"})
+    page = addresses.book(actor, identifier(params["after"]) if "after" in params else None)
+    return 200, page | {"checkoutScope":identity.keyed("checkout-owner",str(actor))}
+
+
+@never_cache
+@api("PUT","DELETE")
+def address_write(request, actor, clock, address_id):
+    if request.method=="DELETE":
+        version = positive_int(body(request,"expectedVersion")["expectedVersion"])
+        return 200, addresses.remove(actor,identifier(address_id),version)
+    data = body(request,"siteId","locality","address","landmark","contact","saved","expectedVersion")
+    expected = data["expectedVersion"]
+    if type(data["saved"]) is not bool or type(expected) is not int or not 0 <= expected < 2**31-1:
+        raise ValueError("invalid destination")
+    fields = {"address":addresses.clean(data["address"],240), "landmark":addresses.clean(data["landmark"],120,False),
+              "contact":addresses.clean(data["contact"],120)}
+    return 200, addresses.write(actor,identifier(address_id),expected,identifier(data["siteId"]),
+                                addresses.clean(data["locality"],128),data["saved"],fields)
+
+
+@never_cache
+@api("GET")
+@transaction.atomic
+def owner_stop(request, actor, clock, order_id):
+    with connection.cursor() as cur:
+        shopping.customer(cur,actor)
+        stop = first(cur,"SELECT * FROM m6_owner_stop(%s,%s)",(identifier(order_id),actor))
+        if not stop:
+            raise Denied(404,"not_found")
+        return 200, {"locality":stop["locality"],**addresses.unpack(stop)}
+
+
 urlpatterns = [
+    path("v1/orders/<str:order_id>/destination", owner_stop),
+    path("v1/addresses", address_book),
+    path("v1/addresses/<str:address_id>", address_write),
+    path("v1/address-quotes", quote, {"addressed":True}),
+    path("v1/staff/direct-followup", direct_followup),
     path("v1/vendor/requests/<str:order_id>/collection", shop_collection),
     path("v1/vendor/requests/<str:order_id>/ready", shop_ready),
     path("v1/vendor/requests", partner_queue),

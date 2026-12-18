@@ -10,14 +10,24 @@ from .partner_fixture import PartnerJourney
 from .urls import LocalSessionChannel
 
 
-def journey():
+def journey(*, addressed=True):
     j = PartnerJourney()
     buyer = Client(REMOTE_ADDR="127.0.0.23", **{"ode.local_session":LocalSessionChannel(),"ode.clock":lambda:NOW})
     phone = "+12025550195"
     challenge = checked(post(buyer,"/v1/auth/customer/challenges",{"phone":phone,"purpose":LOGIN}),202)
     checked(post(buyer,"/v1/auth/customer/verify",{**challenge,"code":mailbox.take(phone,challenge["challengeId"])}),200)
     checked(j.shop.report(0,1),200)
-    _, received = j.order(buyer)
+    if addressed:
+        addr = str(uuid4())
+        saved = checked(buyer.put("/v1/addresses/"+addr,{"address":"Fixture doorstep C","locality":"synthetic-ode",
+            "landmark":"Fixture garden","contact":"Use the bell","siteId":str(j.site.site),
+            "saved":False,"expectedVersion":0},content_type="application/json"),200)
+        cart = checked(j.add(buyer,j.cart(buyer)),200)
+        quote = checked(post(buyer,"/v1/address-quotes",{"cartId":cart["cartId"],"cartVersion":cart["cartVersion"],
+                        "delivery":"immediate","locality":"synthetic-ode","addressId":addr,"addressVersion":saved["version"]}),201)
+        received = checked(j.submit(buyer,quote,"addressed-demo"),201)
+    else:
+        _, received = j.order(buyer)  # Historical 0016 upgrade rehearsal only.
     order = received["orderId"]
     checked(j.reply(order),200)
     manager = staff(j.site,"manager")[1]
@@ -43,6 +53,8 @@ def journey():
     send(manager,orders+"/assign",{"riderId":str(rider_id)})
     send(j.shop.client,shop+"/collection",{**unit,"riderId":str(rider_id),"handedOver":True},retry=True)
     send(rider,tasks+"/shop-pickup",{**unit,"received":True},retry=True)
+    if addressed and checked(rider.get(tasks),200).get("address")!="Fixture doorstep C":
+        raise AssertionError("Missing checkout destination")
     proof = checked(buyer.get(customer+"/delivery-code"),200)
     valid = {"proofId":proof["proofId"],"code":proof["code"]}
     if send(rider,tasks+"/deliver",valid,409)["error"]!="payment_due":

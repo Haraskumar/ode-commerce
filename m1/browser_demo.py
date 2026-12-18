@@ -17,7 +17,10 @@ from django.conf import settings
 from django.core.wsgi import get_wsgi_application
 from django.db import connection
 
-from .fixture import Basket, NOW
+from .fixture import NOW, fixture_db, insert
+from .partner_fixture import PartnerJourney
+from .packing_fixture import staff
+from .vendor_fixture import Shop
 from .identity import local_enabled
 from .web_config import ORIGIN
 
@@ -47,7 +50,39 @@ def tls_context(folder):
 def main():
     if not settings.ODE_BROWSER_DEMO or not local_enabled() or settings.M1_ALLOW_SYNTHETIC_ACTOR:
         raise SystemExit("This server requires the disposable browser runner.")
-    basket = Basket(stock=5, prepare_cart=False)
+    # Seed both sources before serving, without enabling network staff commands.
+    journey = PartnerJourney()
+    basket = journey.site
+    shop = journey.shop
+    with fixture_db() as db:
+        db.execute("""INSERT INTO vendor_availability_event
+            (offer_id,seller_id,version,quantity,grant_id,actor_id,command_key,reported_at)
+            VALUES (%s,%s,1,1,%s,%s,'browser-seed',%s)""",(shop.offer,shop.seller,shop.grant,shop.actor,NOW))
+    two_shops = "--two-shops" in sys.argv
+    if two_shops:
+        second = Shop(label="Fixture shop B",sku=shop.sku,price=11000)
+        with fixture_db() as db:
+            db.execute("INSERT INTO partner_site VALUES (%s,%s,true,12,4)",(basket.site,second.seller))
+            db.execute("INSERT INTO partner_verified_stock VALUES (%s,1)",(second.offer,))
+            db.execute("""INSERT INTO vendor_availability_event
+                (offer_id,seller_id,version,quantity,grant_id,actor_id,command_key,reported_at)
+                VALUES (%s,%s,1,1,%s,%s,'browser-seed',%s)""",(second.offer,second.seller,second.grant,second.actor,NOW))
+        extras = {}
+        with fixture_db() as db:
+            for vendor,special,price in ((shop,"Fixture rice",4000),(second,"Fixture soap",6000)):
+                product = insert(db,"product",label=special)
+                sku = insert(db,"sku",product_id=product,pack="1 pack",requires_expiry=False)
+                extra = insert(db,"offer",sku_id=sku,seller_id=vendor.seller,unit_paise=price,eligible=True)
+                extras[vendor.actor] = extra
+                db.execute("UPDATE partner_verified_stock SET units=2 WHERE offer_id=%s",(vendor.offer,))
+                db.execute("INSERT INTO partner_verified_stock VALUES (%s,1)",(extra,))
+                for offer,qty,version in ((vendor.offer,2,2),(extra,1,1)):
+                    db.execute("""INSERT INTO vendor_availability_event
+                        (offer_id,seller_id,version,quantity,grant_id,actor_id,command_key,reported_at)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(offer,vendor.seller,version,qty,vendor.grant,
+                            vendor.actor,str(offer),NOW))
+        manager_id = staff(basket,"manager")[0]
+        rider_id = staff(basket,"rider")[0]
     settings.ODE_DEMO_SITE = str(basket.site)
     del os.environ["ODE_M1_FIXTURE_PASSWORD"]  # seed capability is unnecessary while serving
     app = get_wsgi_application()
@@ -74,15 +109,42 @@ def main():
             try:
                 # Browser process receives no database credentials or login key.
                 safe_env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("ODE_", "PG"))}
-                subprocess.run(["node", "scripts/browser-smoke.mjs", tmp, pin], env=safe_env, check=True, timeout=90)
+                if two_shops:
+                    # The separate worker is in-process staff only and cannot serve browser requests.
+                    # No admin/seed credential, sessions or proof codes are passed to the driver.
+                    staff_env = {k:v for k,v in os.environ.items() if k not in ("ODE_BROWSER_MODE","ODE_DISPLAY_TEST_CODE")}
+                    staff_env["ODE_M2_STAFF"] = "fixture"
+                    for vendor,foreign,amount in ((shop,second,20000),(second,shop,28000)):
+                        extra = extras[vendor.actor]
+                        args = [str(v) for v in (vendor.actor,foreign.actor,manager_id,rider_id,vendor.offer,amount,extra)]
+                        worker = subprocess.Popen([sys.executable,"-m","m1.two_shop_worker",*args],env=staff_env,
+                                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+                        try:
+                            subprocess.run(["node","scripts/browser-smoke.mjs",tmp,pin,"partner",str(vendor.offer),
+                                            str(vendor.actor)[:8],str(amount),str(extra)],env=safe_env,check=True,timeout=90,
+                                           stdin=worker.stdout,stdout=worker.stdin)
+                            if worker.wait(timeout=10) != 0:
+                                raise RuntimeError("Operator workflow failed")
+                        finally:
+                            worker.stdin.close()
+                            worker.stdout.close()
+                            if worker.poll() is None:
+                                worker.kill()
+                                worker.wait()
+                    return
+                for source in ("godown","partner"):
+                    subprocess.run(["node", "scripts/browser-smoke.mjs", tmp, pin, source],
+                                   env=safe_env, check=True, timeout=90)
                 with connection.cursor() as cur:
                     cur.execute("""SELECT (SELECT count(*) FROM purchase WHERE slot_id=s.id),
                         (SELECT sum(held) FROM lot WHERE site_id=%s), s.booked,
                         (SELECT count(*) FROM reservation r JOIN lot l ON l.id=r.lot_id WHERE l.site_id=%s)
-                        FROM slot s WHERE s.id=%s""", (basket.site, basket.site, basket.slot))
+                        ,(SELECT count(*) FROM partner_request r JOIN purchase p ON p.id=r.order_id
+                          WHERE p.slot_id=s.id AND r.offer_id=%s AND p.state='received')
+                        FROM slot s WHERE s.id=%s""", (basket.site, basket.site, shop.offer, basket.slot))
                     counts = cur.fetchone()
-                print("Purchases, held units, slot bookings, reservations:", counts)
-                if counts != (1,1,1,1):
+                print("Purchases, held units, slot bookings, reservations, pending shop requests:", counts)
+                if counts != (2,1,2,1,1):
                     raise RuntimeError("Unexpected checkout effects")
             finally:
                 server.shutdown()
