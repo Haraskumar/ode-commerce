@@ -5,6 +5,11 @@ import json
 import secrets
 import ssl
 from uuid import uuid4
+from datetime import timedelta
+from unittest.mock import patch
+
+import pyotp
+from django.utils import timezone
 
 from django.test import Client
 
@@ -49,11 +54,11 @@ class Browser:
         self.login = login
         self.password = secrets.token_urlsafe(32)
         result = self.request(AUTH+"activate",{"login":login,"password":self.password,"invitation":invitation})
-        self.codes = iter(result["lookupCodes"])
+        self.auth = pyotp.parse_uri(result["provisioningUri"])
         self.request("/v1/vendor/offers",status=401)
-        self.request(AUTH+"confirm",{"code":next(self.codes)})
+        self.request(AUTH+"confirm",{"code":self.auth.at(timezone.now(),counter_offset=-1)})
         self.request(AUTH+"logout",{})
-        self.request(AUTH+"login",{"login":login,"password":self.password,"code":next(self.codes)})
+        self.request(AUTH+"login",{"login":login,"password":self.password,"code":self.auth.now()})
         return self.request(AUTH+"session")["principalId"]
 
 
@@ -65,8 +70,13 @@ def run(journey,other,cert):
     workforce_admin.bootstrap("owner",token)
     owner.onboard("owner",token)
 
+    owner_time = timezone.now()
     def manage(action,login,**params):
-        return workforce_admin.manage(owner.login,owner.password,next(owner.codes),action,login,**params)
+        nonlocal owner_time
+        owner_time += timedelta(seconds=30)
+        # Only advance the console fixture clock; the HTTPS server uses its own real clock.
+        with patch("m1.workforce_factor.verification_time",return_value=owner_time):
+            return workforce_admin.manage(owner.login,owner.password,owner.auth.at(owner_time),action,login,**params)
 
     def onboard(login,role,scope):
         invitation = secrets.token_urlsafe(32)

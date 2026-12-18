@@ -105,6 +105,8 @@ def queue(actor, after, clock, exceptions=False):
             for field in ("offerId","quantity","name","pack","unitPaise"):
                 result.pop(field)
             result.update(project_items(contents[str(row["id"])]))
+            if row["ready_at"]:
+                result.update(readyEstimate=row["ready_at"],deliveryEstimate=row["delivery_eta"])
             if exceptions and row["hold_detail"]:
                 result["holdDetail"] = row["hold_detail"]
             requests.append(result)

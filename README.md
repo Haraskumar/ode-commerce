@@ -47,7 +47,14 @@ The demo seeds synthetic stock, requests a fictional phone challenge, reads the 
 
 ## Local workforce authentication
 
-After setup, run `.\.venv\Scripts\python.exe -m m1.sandbox workforce-smoke` for a real loopback HTTPS rehearsal with a fictional owner, two vendors, a site manager and a rider. Use `workforce` instead for the interactive, restricted [bootstrap console](docs/SECURITY.md#local-workforce-accounts) and [workforce API](docs/API_SPEC.md#local-workforce-authentication). Only one local listener can occupy port 8765. No public registration, default privileged account, dashboard, live identity or production recovery. The separate customer browser demo below does not accept workforce authentication.
+After [setup](#run-the-synthetic-m1-checkout-on-windows) (including the approved PyOTP pin), run `.\.venv\Scripts\python.exe -m m1.sandbox workforce`. It starts two local HTTPS listeners on one **new, disposable** PostgreSQL cluster:
+
+- **Operators:** [https://127.0.0.1:8765/](https://127.0.0.1:8765/) — activate or sign in; shop products/orders, manager assignment and exceptions, rider deliveries and cash. English, Gujarati or Hindi.
+- **Customer:** [https://localhost:8766/](https://localhost:8766/) — separate fictional checkout and proof. Use distinct browser profiles for each account. Confirm the local certificate fingerprint shown in the terminal before granting a local exception. Do not expose either server on the network.
+
+No default accounts. Follow [owner bootstrap](docs/SECURITY.md#bootstrap-and-operation) in the private terminal. Create each login, grant `vendor` for the corresponding seller or `manager` / `rider` for the printed site, then activate in the operator browser. Use a time-based authenticator and wait for a fresh code between privileged actions. Each vendor reports stock in **Products** before customer browsing. Choose **Partner shop** in the customer demo. Refresh the relevant browser tab at each handoff. The terminal is for setup, access changes and `quit`, not daily order processing.
+
+For unattended fictional rehearsals, stop the interactive demo and run the same command with `operator-smoke` (separate Chrome contexts, two complete purchases) or `workforce-smoke` (HTTPS API isolation checks). See [evidence](docs/TESTING.md#authenticated-operator-checkpoint). No live SMS, workforce recovery release or production server.
 
 ## Local staff delivery and cash demo
 

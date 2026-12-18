@@ -6,6 +6,12 @@
 
 **Review basis:** [independent review, including Hydrogen findings 1–20](ODE-Database-Design-Review.md). Its failure scenarios inform proposed acceptance checks, not policy approvals or evidence from a running database.
 
+## Authenticator and recovery extension at 0023
+
+[0023](../m1/migrations/0023_workforce_recovery.sql) adds a single protected `workforce_recovery` row per held account, with request UUID, target, actor, reason and timestamp. A database trigger requires an enabled non-suspended owner and a different suspended non-owner with no invitation or live staff/vendor grant. Provisioning has SELECT/INSERT only; no client can approve or release a hold. A request and the existing suspension audit commit together. A second request cannot create a second hold.
+
+The existing factor byte columns identify the format: v1 sealed look-up verifiers remain byte-for-byte unchanged; v2 is a key-ID-bound TOTP seed. The meaning of `last_step` follows the sealed factor: legacy list position or actual accepted TOTP counter. Successful migration atomically installs both new values and invalidates prior sessions. Never mix writers that interpret them differently. Preserve the old keys, audit and database for investigation. Roll back a disposable rehearsal only by building a separate prior-version cluster; do not rewind live codes, grants or cash. See [rotation and quarantine](SECURITY.md#authentication-and-revocation).
+
 ## Workforce extension at 0022
 
 [Forward migration](../m1/migrations/0022_workforce.sql) adds one `workforce_account` per participating principal, a unique normalized login and at most one bootstrap owner. It creates no accounts, role grants or customer links. `workforce_session` stores only a token digest, principal, enrolment state, times and optional sealed pending factor. `workforce_budget` stores scoped counters. `workforce_admin_event` and `workforce_security_event` separate provisioning audit from self-service events. The [runner](../m1/sandbox.py) grants distinct database capabilities only for workforce runs and tests.

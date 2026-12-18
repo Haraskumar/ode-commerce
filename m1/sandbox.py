@@ -17,28 +17,30 @@ ROOT = Path(__file__).resolve().parents[1]
 PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 
-def workforce_grants(db):
+def workforce_grants(db, role):
     # The separate provisioning login is never supplied to an HTTPS server.
-    db.execute("""GRANT USAGE ON SCHEMA public TO ode_provision;
+    db.execute(sql.SQL("""GRANT USAGE ON SCHEMA public TO ode_provision;
         GRANT SELECT ON principal,site,zone,seller,staff_grant,vendor_grant TO ode_provision;
         GRANT INSERT(enabled) ON principal TO ode_provision;
         GRANT INSERT, UPDATE(ended_at) ON staff_grant,vendor_grant TO ode_provision;
         GRANT INSERT, UPDATE(invitation,invite_until,password_hash,suspended) ON workforce_account TO ode_provision;
         GRANT INSERT ON workforce_admin_event TO ode_provision;
-        GRANT SELECT, UPDATE(last_step) ON workforce_account TO ode_checkout,ode_provision;
-        GRANT EXECUTE ON FUNCTION workforce_enabled(uuid) TO ode_checkout,ode_provision;
-        GRANT SELECT, INSERT, UPDATE(started_at,attempts) ON workforce_budget TO ode_checkout,ode_provision;
-        GRANT UPDATE(password_hash,invitation,invite_until,factor) ON workforce_account TO ode_checkout;
-        GRANT SELECT, INSERT, UPDATE(seen_at,revoked_at,pending_factor,pending_until)
-            ON workforce_session TO ode_checkout;
-        GRANT INSERT ON workforce_security_event TO ode_checkout""")
+        GRANT SELECT, INSERT ON workforce_recovery TO ode_provision;
+        GRANT SELECT ON workforce_account,workforce_budget TO ode_provision;
+        GRANT UPDATE(last_step) ON workforce_account TO {role},ode_provision;
+        GRANT EXECUTE ON FUNCTION workforce_enabled(uuid) TO {role},ode_provision;
+        GRANT INSERT, UPDATE(started_at,attempts) ON workforce_budget TO {role},ode_provision;
+        GRANT UPDATE(password_hash,invitation,invite_until,factor) ON workforce_account TO {role};
+        GRANT INSERT, UPDATE(seen_at,revoked_at,pending_factor,pending_until)
+            ON workforce_session TO {role};
+        GRANT INSERT ON workforce_security_event TO {role}""").format(role=sql.Identifier(role)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade",
                                           "vendor-demo", "partner-demo", "direct-demo", "restore-drill", "browser", "browser-smoke", "two-vendor-smoke",
-                                          "workforce","workforce-smoke"))
+                                          "workforce","workforce-smoke","operator-smoke"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -51,10 +53,14 @@ def main():
     runtime = secrets.token_urlsafe(32)
     # Do not inherit ambient libpq service files, credentials or connection overrides.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG","ODE_ADDRESS_","ODE_WORKFORCE_"))}
-    workforce = args.action in ("test","workforce","workforce-smoke")
+    workforce = args.action in ("test","workforce","workforce-smoke","operator-smoke","restore-drill")
+    combined = args.action in ("workforce","operator-smoke")
+    if combined:
+        operator = secrets.token_urlsafe(32)
     if workforce:
         provision = secrets.token_urlsafe(32)
-        env.update(ODE_WORKFORCE_FACTOR_KEY=secrets.token_hex(32))
+        workforce_keys = {"current":secrets.token_hex(32)}
+        env.update(ODE_WORKFORCE_ACTIVE="current",ODE_WORKFORCE_KEYS=json.dumps(workforce_keys))
     ephemeral = base64.b64encode(secrets.token_bytes(32)).decode()
     env.update(ODE_ADDRESS_PROFILE="synthetic",ODE_ADDRESS_SYNTHETIC_ACTIVE="run",
                ODE_ADDRESS_SYNTHETIC_KEYS=json.dumps({"run":ephemeral}))
@@ -84,6 +90,8 @@ def main():
                 raise RuntimeError("Unexpected database directory")
             db.execute("CREATE DATABASE ode_m1_test")
             db.execute(sql.SQL("CREATE ROLE ode_checkout LOGIN PASSWORD {}").format(sql.Literal(runtime)))
+            if combined:
+                db.execute(sql.SQL("CREATE ROLE ode_operator LOGIN PASSWORD {} IN ROLE ode_checkout").format(sql.Literal(operator)))
             if workforce:
                 db.execute(sql.SQL("CREATE ROLE ode_provision LOGIN PASSWORD {}").format(sql.Literal(provision)))
         env.update(ODE_M1_ROLE="ode_fixture", ODE_M1_PASSWORD=admin, ODE_M1_PORT=str(port),
@@ -102,11 +110,15 @@ def main():
             db.execute("GRANT USAGE ON SCHEMA public TO ode_checkout")
             db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
             db.execute("REVOKE SELECT ON delivery_stop,customer_destination,quote_destination FROM ode_checkout")
-            db.execute("""REVOKE SELECT ON workforce_account,workforce_session,workforce_budget,
-                workforce_security_event,workforce_admin_event FROM ode_checkout""")
+            db.execute("REVOKE SELECT ON workforce_security_event,workforce_admin_event,workforce_recovery FROM ode_checkout")
+            if combined:
+                db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")
+                db.execute("GRANT SELECT ON workforce_account,workforce_session,workforce_budget TO ode_operator")
             if workforce:
-                workforce_grants(db)
+                workforce_grants(db,"ode_operator" if combined else "ode_checkout")
                 env["ODE_WORKFORCE_ADMIN_PASSWORD"] = provision
+            else:
+                db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")
             db.execute("""GRANT EXECUTE ON FUNCTION m5_my_destinations(uuid,uuid,uuid),
                 m5_write_destination(uuid,uuid,integer,uuid,text,boolean,bytea),
                 m5_has_destination(uuid,uuid),m5_remove_destination(uuid,uuid,integer),
@@ -144,6 +156,8 @@ def main():
         env.update(ODE_M1_ROLE="ode_checkout", ODE_M1_PASSWORD=runtime, ODE_M1_FIXTURE_PASSWORD=admin,
                    ODE_M1_SYNTHETIC="disposable", ODE_M1_AUTH_MODE="local_test",
                    ODE_M1_AUTH_KEY=secrets.token_hex(32))
+        if combined:
+            env.update(ODE_M1_ROLE="ode_operator",ODE_M1_PASSWORD=operator,ODE_WORKFORCE_CUSTOMER_PASSWORD=runtime)
         env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo","restore-drill") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
                "m1.test_packing", "m1.test_delivery", "m1.test_vendor", "m1.test_partner",
@@ -167,10 +181,13 @@ def main():
                 cmd.append("--two-shops")
         if args.action == "test" and args.match:
             cmd.extend(["-k", args.match])
-        if args.action in ("workforce","workforce-smoke"):
+        if args.action in ("workforce","workforce-smoke","operator-smoke"):
             cmd = ["m1.workforce_demo",args.action]
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)
         if args.action == "restore-drill":
+            recovery["workforce_keys"] = workforce_keys | {"next":secrets.token_hex(32)}
+            env["ODE_WORKFORCE_KEYS"] = json.dumps(recovery["workforce_keys"])
+            subprocess.run([sys.executable,"-m","m1.recovery_fixture"],cwd=ROOT,env=env,check=True)
             from .restore_drill import run
             run(PG, folder, port, admin, env, recovery)
     finally:

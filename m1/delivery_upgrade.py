@@ -1,9 +1,15 @@
 """One-way upgrade rehearsal on the runner's newly created, empty database only."""
 import os
+import hashlib
+import json
+import secrets
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.management import call_command
+from django.contrib.auth.hashers import make_password
+from django.test import override_settings
+from Cryptodome.Cipher import AES
 
 from . import delivery
 from .fixture import NOW
@@ -150,14 +156,31 @@ def main():
             return [db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
                     for table in ("principal","customer","staff_grant","vendor_grant")]
     existing = identities()
-    call_command("migrate", interactive=False)
-    call_command("migrate", interactive=False)
+    call_command("migrate","m1","0022",interactive=False)
     if identities()!=existing:
         raise AssertionError("Workforce migration changed existing principals, customers or grants")
     with fixture_db() as db:
         if db.execute("""SELECT EXISTS(SELECT FROM workforce_account)
                 OR EXISTS(SELECT FROM workforce_session) OR EXISTS(SELECT FROM workforce_admin_event)""").fetchone()[0]:
             raise AssertionError("Workforce migration created credentials or authority")
+        from . import workforce_factor
+        key,nonce = secrets.token_bytes(32),secrets.token_bytes(12)
+        hashes = [hashlib.sha256(secrets.token_bytes(24)).hexdigest() for _ in range(32)]
+        aes = AES.new(key,AES.MODE_GCM,nonce=nonce)
+        aes.update(workforce_factor.LEGACY+j.shop.actor.bytes)
+        data,tag = aes.encrypt_and_digest(json.dumps(hashes).encode())
+        blob = workforce_factor.LEGACY+nonce+tag+data
+        db.execute("""INSERT INTO workforce_account(principal_id,login,password_hash,factor,last_step)
+            VALUES (%s,'old-vendor',%s,%s,18)""",(j.shop.actor,make_password(secrets.token_urlsafe(32)),blob))
+    call_command("migrate",interactive=False)
+    call_command("migrate",interactive=False)
+    with fixture_db() as db, override_settings(WORKFORCE_FACTOR_KEY=key.hex()):
+        saved,step = db.execute("SELECT factor,last_step FROM workforce_account WHERE principal_id=%s",
+                                (j.shop.actor,)).fetchone()
+        if (saved,step)!=(blob,18) or json.loads(workforce_factor.open_secret(j.shop.actor,saved))!=hashes:
+            raise AssertionError("Legacy workforce factor changed or could not be authenticated")
+    if identities()!=existing:
+        raise AssertionError("Recovery migration changed principal or grant history")
     if snapshot() != before or checked(delivered.manager.get(delivered.orders + "/cash"), 200) != cash_before:
         raise AssertionError("Upgrade changed orders or COD ledger")
     with fixture_db() as db:
@@ -207,7 +230,7 @@ def main():
     offer, = checked(shop.client.get("/v1/vendor/offers"), 200)["offers"]
     if (offer["indicativeQuantity"], offer["version"]) != (3, 1):
         raise AssertionError("Upgrade changed a shop's actual report")
-    print("Populated upgrade through 0022: preserved identities, grants, orders, custody, cash and legacy snapshots; "
+    print("Populated upgrade through 0023: preserved workforce factor, identities, grants, orders, custody, cash and legacy snapshots; "
           "grants, mixed cart, new encrypted checkout, multi-unit packing and replay passed.")
 
 

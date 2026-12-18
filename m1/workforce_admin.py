@@ -13,6 +13,8 @@ from .checkout import Denied, first
 
 REASONS = {"bootstrap":"initial_owner", "create":"onboarding", "reinvite":"unused_invitation",
            "grant":"scope_assignment", "revoke":"scope_withdrawal", "suspend":"access_suspension"}
+HOLDS = {"hold-factor":"lost_factor","hold-password":"forgotten_password"}
+COMMANDS = set(REASONS) | set(HOLDS) | {"status"}
 
 
 def require_console():
@@ -86,10 +88,10 @@ def change_grant(cur, actor, target, action, role, scope):
 
 @sensitive_variables()
 def manage(owner: str, password: str, code: str, action: str, login: str, *,
-           invitation=None, role=None, scope=None) -> UUID:
+           invitation=None, role=None, scope=None) -> UUID | dict:
     require_console()
     owner,login = workforce.login_name(owner),workforce.login_name(login)
-    if action not in REASONS or action=="bootstrap" or owner==login:
+    if action not in COMMANDS or action=="bootstrap" or owner==login:
         raise Denied(403,"not_permitted")
     # A burst of failed public sign-ins must not prevent an owner revoking access.
     workforce.throttle("console","console:"+owner,using="provision")
@@ -110,6 +112,13 @@ def manage(owner: str, password: str, code: str, action: str, login: str, *,
 
 @sensitive_variables()
 def apply_change(cur, actor, action, login, invitation, role, scope):
+    if action=="status":
+        state = first(cur,"""SELECT a.principal_id,a.suspended,p.enabled,r.id AS request_id,
+            r.status,r.reason,r.requested_at FROM workforce_account a JOIN principal p ON p.id=a.principal_id
+            LEFT JOIN workforce_recovery r ON r.target_id=a.principal_id WHERE a.login=%s AND NOT a.is_owner""",(login,))
+        if not state:
+            raise Denied(404,"not_found")
+        return state
     if action=="create":
         target = create(cur,login,invitation)
     else:
@@ -126,11 +135,16 @@ def apply_change(cur, actor, action, login, invitation, role, scope):
             verifier,until = invitation_fields(invitation)
             cur.execute("""UPDATE workforce_account SET invitation=%s,invite_until=%s,password_hash=NULL
                            WHERE principal_id=%s""",(verifier,until,target))
-        elif action=="suspend":
-            cur.execute("UPDATE workforce_account SET suspended=true WHERE principal_id=%s",(target,))
+        elif action=="suspend" or action in HOLDS:
+            cur.execute("""UPDATE workforce_account SET suspended=true,invitation=NULL,invite_until=NULL
+                           WHERE principal_id=%s""",(target,))
             # An account with no login must also cease to be an eligible assignment target.
             for table in ("staff_grant","vendor_grant"):
                 cur.execute(f"UPDATE {table} SET ended_at=clock_timestamp() WHERE principal_id=%s AND ended_at IS NULL",
                             (target,))
+            if action in HOLDS:
+                cur.execute("INSERT INTO workforce_recovery(actor_id,target_id,reason) VALUES (%s,%s,%s)",
+                            (actor,target,HOLDS[action]))
+                action = "suspend"
     event(cur,actor,target,action)
     return target

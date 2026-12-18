@@ -20,6 +20,8 @@ def csrf_failure(request, reason=""):
 
 
 class LoopbackBoundary:
+    authority = AUTHORITY
+    origin = ORIGIN
     def __init__(self, get_response):
         self.get_response = get_response
 
@@ -30,12 +32,12 @@ class LoopbackBoundary:
         try:
             permitted = (self.enabled()
                          and not settings.M1_ALLOW_SYNTHETIC_ACTOR and request.is_secure()
-                         and request.get_host() == AUTHORITY and request.META.get("REMOTE_ADDR") == "127.0.0.1")
+                         and request.get_host() == self.authority and request.META.get("REMOTE_ADDR") == "127.0.0.1")
         except DisallowedHost:
             permitted = False
         if not permitted:
             response = JsonResponse({"error": "not_found"}, status=404)
-        elif request.headers.get("Origin", ORIGIN) != ORIGIN:
+        elif request.headers.get("Origin", self.origin) != self.origin:
             response = JsonResponse({"error": "origin_denied"}, status=403)
         else:
             response = self.get_response(request)

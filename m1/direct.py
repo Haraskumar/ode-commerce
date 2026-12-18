@@ -57,8 +57,10 @@ def collection(actor, order):
         if not task or request["state"]!="packed" or task["phase"]!="assigned" or task["holder_id"]:
             raise Denied(409,"no_shop_collection")
         items = partner.manifest(partner.goods(cur,[order])[order])
+        handed = first(cur,"SELECT 1 FROM shop_release WHERE order_id=%s AND assignment_version=%s",
+                       (order,task["assignment_version"]))
         return {"orderId":order,**partner.project_items(items),
-                "riderId":task["rider_id"],"version":request["fulfilment_version"]}
+                "riderId":task["rider_id"],"version":request["fulfilment_version"],"handedOver":bool(handed)}
 
 
 @transaction.atomic

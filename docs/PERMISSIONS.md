@@ -19,6 +19,10 @@
 
 ## Workforce enforcement
 
+**Operator web layer (D05d).** The individual session supplies role navigation, never authority. The manager board and rider chooser are filtered by live site/zone membership; only enabled, enrolled riders with an active site grant are listed for assignable tasks. Assignment rechecks grants in the delivery service. The rider gets an order-bound proof generation ID only while holding an in-transit task; only the customer sees the proof code. Owner alone gets no order, vendor, rider, manager or cash authority. See [API](API_SPEC.md#operator-web-reads-and-actions).
+
+P08 may log a loss report and suspend **another** workforce account, or read that hold's status via the restricted console with fresh password and TOTP. This cannot approve recovery, replace a lost credential, unsuspend, restore grants or establish owner succession. Current-factor replacement requires the account holder's own reauthentication. Historical look-up codes are migration-only.
+
 The [restricted console](SECURITY.md#local-workforce-accounts) creates an individual principal and a single account, never a binding selected by a caller. The HTTPS listener resolves the session, not a role header. Each role still requires a live grant on each object, including reads, writes and successful retries.
 
 | Console role | Scope UUID | Allowed local authority |

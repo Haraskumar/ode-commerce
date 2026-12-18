@@ -176,8 +176,19 @@ def authenticate(cur, operation: str, data: dict, token: str):
     if operation=="activate":
         login = data["login"]
         principal = activate(cur,login,data["invitation"],data["password"])
-        sealed,provisioning = workforce_factor.enrol(principal)
+        sealed,provisioning = workforce_factor.enrol(principal,login)
         record(cur,principal,"activation")
+        return provisioning,issue(cur,principal,token,sealed)
+    if operation=="migrate-factor":
+        account = by_name(cur,data["login"])
+        verify_password(account,data["password"])
+        if not workforce_factor.legacy(account["factor"]):
+            raise rejected()
+        # Only a new, untrusted candidate is returned. Never spend the last
+        # possession code until the new authenticator has proved it works.
+        principal = account["principal_id"]
+        sealed,provisioning = workforce_factor.enrol(principal,account["login"])
+        record(cur,principal,"replace_start")
         return provisioning,issue(cur,principal,token,sealed)
     if operation=="login":
         account = by_name(cur,data["login"])
@@ -195,14 +206,19 @@ def authenticate(cur, operation: str, data: dict, token: str):
             record(cur,prior["principal_id"],"logout")
         return {"authenticated":False},""
 
-    account,session = resolve(cur,token,enrolling=operation=="confirm")
+    account,session = resolve(cur,token,enrolling=operation in ("confirm","confirm-migration"))
     principal = account["principal_id"]
     if operation=="logout-all":
         cur.execute("""UPDATE workforce_session SET revoked_at=clock_timestamp(),pending_factor=NULL,pending_until=NULL
                        WHERE principal_id=%s AND revoked_at IS NULL""",(principal,))
         record(cur,principal,"logout_all")
         return {"authenticated":False},""
-    if operation in ("confirm","confirm-replacement"):
+    if operation in ("confirm","confirm-replacement","confirm-migration"):
+        if operation=="confirm-migration":
+            verify_password(account,data["password"])
+            workforce_factor.prove_legacy(account,data["legacyCode"])
+        elif operation=="confirm" and account["factor"] is not None:
+            raise rejected()
         pending = session["pending_factor"]
         if not pending or session["pending_until"]<=timezone.now():
             raise rejected()
@@ -221,7 +237,7 @@ def authenticate(cur, operation: str, data: dict, token: str):
         record(cur,principal,"password_change")
         return {"authenticated":False},""
     if operation=="replace-factor":
-        sealed,provisioning = workforce_factor.enrol(principal)
+        sealed,provisioning = workforce_factor.enrol(principal,account["login"])
         until = timezone.now()+timedelta(seconds=settings.WORKFORCE_ENROL)
         cur.execute("UPDATE workforce_session SET pending_factor=%s,pending_until=%s WHERE digest=%s",
                     (sealed,until,session["digest"]))

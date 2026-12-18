@@ -32,6 +32,8 @@ ODE_BROWSER_DEMO = ODE_DISPOSABLE and os.environ.get("ODE_BROWSER_MODE") == "loo
 ODE_DISPLAY_TEST_CODE = ODE_BROWSER_DEMO and os.environ.get("ODE_DISPLAY_TEST_CODE") == "fictional_only"
 WORKFORCE_WEB = ODE_DISPOSABLE and os.environ.get("ODE_WORKFORCE_MODE") == "loopback_tls"
 WORKFORCE_FACTOR_KEY = os.environ.get("ODE_WORKFORCE_FACTOR_KEY") if ODE_DISPOSABLE else None
+WORKFORCE_ACTIVE = os.environ.get("ODE_WORKFORCE_ACTIVE") if ODE_DISPOSABLE else None
+WORKFORCE_KEYS = os.environ.get("ODE_WORKFORCE_KEYS") if ODE_DISPOSABLE else None
 # Local rehearsal only; use separate budgets from customer SMS and delivery proof.
 WORKFORCE_WINDOW = 300
 WORKFORCE_ACCOUNT_LIMIT = 10

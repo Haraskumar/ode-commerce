@@ -1,5 +1,25 @@
 # Pilot test strategy
 
+## Authenticated operator checkpoint
+
+**18 December 2026 · local changes after ad8ffde, through [0023](../m1/migrations/0023_workforce_recovery.sql).** Reproduce after [setup](../README.md#local-workforce-authentication) with `.\.venv\Scripts\python.exe -m m1.sandbox` and the arguments below. Windows, CPython 3.14.7, Django 5.2.20, PyOTP 2.12.5, PostgreSQL 17.12, Chrome 159.0.8154.59. The sandbox blocked the PyPI metadata request; approved direct PyPI checks and the binary-only hash-locked install succeeded, as did `pip check`. Disposable runs used the previously established Windows exception for PostgreSQL and OpenSSL. All started clusters stopped.
+
+| Arguments | Observed evidence |
+|---|---|
+| `test --match m1.test_workforce` | **20/20** in 34.044 s on the final code. [Request tests](../m1/test_workforce.py): actual matched counter, ±1 drift, expiry, duplicate/concurrent activation and code use, explicit v1 migration, replacement expiry, re-invitation during setup, old/new/missing keys, concurrent holds, owner denial, zone vs site, revocation vs retries, cookie, CSRF, redaction and fixture isolation. |
+| `test` | **149/149** in 130.525 s, one final full run with migration replay. Includes prior checkout, financial, stock, custody and authorization checks. |
+| `delivery-upgrade` | Passed populated upgrade to 0022, then 0023 and replay. Preserved the previous encrypted workforce record and high-water mark, principals, grants, orders, addresses, custody and cash. |
+| `restore-drill` | Passed fenced same-host logical restore: two workforce key IDs, retained factors/counters and audit, suspended and disabled accounts, ended grants, active/expired invitations and active/revoked sessions in the source. Both application and provision logins fenced. No restored sessions or invitations usable, accounts quarantined and grants ended. Missing key refused, retained keys authenticated the records. No access released. COD 9500 collected / 9000 acknowledged / 500 held. |
+| `workforce-smoke` | Passed independent HTTPS clients: owner provisioning, two vendor scopes, wrong shop and site, assigned rider, customer-token denial, revoked acceptance retry and suspended rider. |
+| `browser-smoke` | Passed existing customer Chrome flow: own stock, partner checkout, dropped reply recovery, CSRF, replay and cookie removal. |
+| `operator-smoke` | Passed the [new paired Chrome journey](../scripts/operator-smoke.mjs) twice during development. Final run included the dropped COD reply and mobile language checks below. |
+
+**What actually ran in the browser.** Separate cookie contexts for each vendor, rider, manager and the two customer purchases. Operators activated with individual invitations, confirmed authenticator enrolment, signed out and logged back in with password and TOTP. Each vendor reported stock. For each customer checkout the driver followed the same reference through browser acceptance, packing checks, manager assignment, vendor handover, rider verification and pickup, the private destination, customer code display, rider collection/proof submission, delivery and manager cash acknowledgement. Final customer status, rider cash view and [durable facts](../m1/operator_smoke.py) agreed for 9500 and 12000 paise. Dropped the first collection reply after commit, used the page's exact-retry action and checked one receipt. English, Gujarati and Hindi navigation checked for horizontal overflow and control height at 360/390 CSS-pixel widths. Not a language audit or physical device test.
+
+**Synthetic or API-only.** Disposable data, local owner bootstrap and grants, controlled console clock, fictional customer mailbox and PyOTP test device. Browser automation entered form values, transferred the customer proof and drove controls; no injected operator identities. No real sale or physical transfer. Recovery/restore and negative authority cases were exercised separately, not as browser recovery or real identity proofing. Failed delivery, reattempt and short receipts have service/API coverage, not the complete new UI journey.
+
+**Hydrogen:** prioritize [factor migration and counters](../m1/workforce_factor.py), [confirmation/session transaction](../m1/workforce.py), [owner holds](../m1/workforce_admin.py), [quarantine](../m1/restore_drill.py), [operator projections](../m1/workforce_web.py) and [uncertain-command UI](../m1/web_assets/workforce.js). Check SEC-01, FV-01/02, AT-05/09/13/15 against revoked sessions, old generations and cross-site reads. Remaining live decisions: [security](SECURITY.md#authentication-and-revocation). Previous checkpoint evidence follows unchanged.
+
 ## Workforce checkpoint
 
 **18 December 2026 · main at 33afbd4 plus local changes through [0022](../m1/migrations/0022_workforce.sql).** On Windows, CPython 3.14.7, Django 5.2.20 and disposable PostgreSQL 17.12, use `.\.venv\Scripts\python.exe -m m1.sandbox` with each argument below after [setup](../README.md#run-the-synthetic-m1-checkout-on-windows). These are local results, not live workforce or recovery sign-off.

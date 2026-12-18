@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ODE · Operations</title>
+  <link rel="stylesheet" href="/workforce.css">
+  <script src="/languages.js" defer></script>
+  <script src="/workforce.js" defer></script>
+</head>
+<body>
+  <header><div class="shell top">
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#125244"/><path d="M10 16h20l-1 15H11zM15 17v-3a5 5 0 0 1 10 0v3" stroke="#f9efe0" fill="none" stroke-width="2.4" stroke-linejoin="round"/><path d="m16 23 3 3 6-6" stroke="#ffd27e" stroke-width="2.5" fill="none"/></svg>ODE</div>
+    <select id="language" aria-label="Language · ભાષા · भाषा"><option value="en">English</option><option value="gu">ગુજરાતી</option><option value="hi">हिन्दी</option></select>
+  </div></header>
+  <main class="shell">
+    <div id="message" role="status" aria-live="polite"></div>
+    <div id="view"></div>
+  </main>
+  <dialog id="confirmation"><h2 id="confirm-title"></h2><p id="confirm-info"></p>
+    <form method="dialog" class="actions"><button value="cancel" id="cancel" class="light" autofocus></button><button value="ok" id="confirm"></button></form>
+  </dialog>
+</body>
+</html>
