@@ -30,9 +30,23 @@ DELIVERY_MAX_ATTEMPTS = 3
 DELIVERY_MAX_ISSUES = 3
 ODE_BROWSER_DEMO = ODE_DISPOSABLE and os.environ.get("ODE_BROWSER_MODE") == "loopback_tls"
 ODE_DISPLAY_TEST_CODE = ODE_BROWSER_DEMO and os.environ.get("ODE_DISPLAY_TEST_CODE") == "fictional_only"
+WORKFORCE_WEB = ODE_DISPOSABLE and os.environ.get("ODE_WORKFORCE_MODE") == "loopback_tls"
+WORKFORCE_FACTOR_KEY = os.environ.get("ODE_WORKFORCE_FACTOR_KEY") if ODE_DISPOSABLE else None
+# Local rehearsal only; use separate budgets from customer SMS and delivery proof.
+WORKFORCE_WINDOW = 300
+WORKFORCE_ACCOUNT_LIMIT = 10
+WORKFORCE_PEER_LIMIT = 80
+WORKFORCE_GLOBAL_LIMIT = 300
+WORKFORCE_IDLE = 900
+WORKFORCE_ABSOLUTE = 28800
+WORKFORCE_ENROL = 600
+WORKFORCE_INVITE = 1800
 if ODE_BROWSER_DEMO:
     from .web_config import WEB_SETTINGS
     globals().update(WEB_SETTINGS)
+elif WORKFORCE_WEB:
+    from .web_config import WORKFORCE_SETTINGS
+    globals().update(WORKFORCE_SETTINGS)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 4096
 # Fixture policy, not a production abuse threshold.
 M1_COD_CAP = 2
@@ -47,3 +61,6 @@ DATABASES = {
         "OPTIONS": {"connect_timeout": 3, "options": "-c lock_timeout=5000"},
     }
 }
+if ODE_DISPOSABLE and os.environ.get("ODE_WORKFORCE_ADMIN_PASSWORD") and not (WORKFORCE_WEB or ODE_BROWSER_DEMO):
+    DATABASES["provision"] = {**DATABASES["default"], "USER":"ode_provision",
+                              "PASSWORD":os.environ["ODE_WORKFORCE_ADMIN_PASSWORD"]}

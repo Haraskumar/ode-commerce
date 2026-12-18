@@ -13,7 +13,7 @@ from django.urls import path
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 
-from . import addresses, delivery, direct, identity, packing, partner, shopping, vendor
+from . import addresses, delivery, direct, identity, packing, partner, shopping, vendor, workforce
 from .checkout import Denied, first, submit
 from .web_config import DEMO_PHONE
 
@@ -62,13 +62,15 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
                              and isinstance(actor, SyntheticActor) and channel is None)
             session_request = (identity.local_enabled() and actor is None
                                and isinstance(channel, LocalSessionChannel) and channel.grant is not None)
+            workforce_request = staff and settings.WORKFORCE_WEB and hasattr(request,"workforce_token")
             if staff:
                 supplied = request.META.get("ode.staff_actor")
                 fixture_actor = (getattr(settings, "M2_ALLOW_SYNTHETIC_STAFF", False)
+                                 and not settings.WORKFORCE_WEB
                                  and not getattr(settings, "ODE_BROWSER_DEMO", False)
                                  and actor is None and channel is None and isinstance(supplied, SyntheticStaff))
                 actor, session_request = supplied, False
-            if not getattr(settings, "ODE_DISPOSABLE", False) or (private and not (fixture_actor or session_request)):
+            if not settings.ODE_DISPOSABLE or (private and not (fixture_actor or session_request or workforce_request)):
                 return JsonResponse({"error": "unauthenticated"}, status=401)
             if request.method not in methods:
                 return JsonResponse({"error": "method_not_allowed"}, status=405)
@@ -76,7 +78,13 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
                 if request.GET and not (query and request.method == "GET"):
                     raise ValueError("unexpected query fields")
                 clock = request.META.get("ode.clock", timezone.now)
-                if private and session_request:
+                if workforce_request:
+                    # Keep the identity and live session locks through authorization,
+                    # replay lookup and the entire operator transaction.
+                    with transaction.atomic(), connection.cursor() as cur:
+                        account, _ = workforce.resolve(cur,request.workforce_token)
+                        status, body = view(request,account["principal_id"],clock,**path_params)
+                elif private and session_request:
                     with transaction.atomic():
                         principal = identity.resolve_session(channel.grant.token, clock)
                         status, body = view(request, principal, clock, **path_params)
@@ -518,11 +526,7 @@ def owner_stop(request, actor, clock, order_id):
         return 200, {"locality":stop["locality"],**addresses.unpack(stop)}
 
 
-urlpatterns = [
-    path("v1/orders/<str:order_id>/destination", owner_stop),
-    path("v1/addresses", address_book),
-    path("v1/addresses/<str:address_id>", address_write),
-    path("v1/address-quotes", quote, {"addressed":True}),
+operator_patterns = [
     path("v1/staff/direct-followup", direct_followup),
     path("v1/vendor/requests/<str:order_id>/collection", shop_collection),
     path("v1/vendor/requests/<str:order_id>/ready", shop_ready),
@@ -531,7 +535,6 @@ urlpatterns = [
     *[path("v1/vendor/requests/<str:order_id>/"+op, partner_reply, {"operation":op}) for op in ("accept","decline")],
     path("v1/vendor/offers", vendor_offers),
     path("v1/vendor/offers/<str:offer_id>/availability", vendor_availability),
-    path("v1/orders/<str:order_id>/delivery-code",customer_delivery_code),
     path("v1/staff/delivery/orders",delivery_read,{"role":"manager"}),
     path("v1/staff/delivery/tasks",delivery_read,{"role":"rider"}),
     path("v1/staff/delivery/history",delivery_read,{"role":"rider","history":True}),
@@ -552,6 +555,15 @@ urlpatterns = [
     path("v1/staff/packing/tasks/<str:order_id>", packing_read, {"role":"packer"}),
     *[path("v1/staff/packing/tasks/<str:order_id>/"+op, packing_write, {"operation":op})
       for op in ("pick","hold","complete")],
+]
+
+urlpatterns = [
+    *operator_patterns,
+    path("v1/orders/<str:order_id>/destination", owner_stop),
+    path("v1/addresses", address_book),
+    path("v1/addresses/<str:address_id>", address_write),
+    path("v1/address-quotes", quote, {"addressed":True}),
+    path("v1/orders/<str:order_id>/delivery-code",customer_delivery_code),
     path("v1/orders/<str:order_id>/cancel", cancel_order),
     path("v1/auth/customer/challenges", login_challenge),
     path("v1/auth/customer/verify", login_verify),

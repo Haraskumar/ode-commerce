@@ -144,8 +144,20 @@ def main():
         # Reproduce the old runner's explicit grants, absent on a fresh migration-only database.
         db.execute("""GRANT EXECUTE ON FUNCTION m5_owner_stop(uuid,uuid),m5_rider_destination(uuid,uuid),
             m6_owner_stop(uuid,uuid),m6_rider_destination(uuid,uuid) TO ode_checkout""")
+    call_command("migrate","m1","0021",interactive=False)
+    def identities():
+        with fixture_db() as db:
+            return [db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+                    for table in ("principal","customer","staff_grant","vendor_grant")]
+    existing = identities()
     call_command("migrate", interactive=False)
     call_command("migrate", interactive=False)
+    if identities()!=existing:
+        raise AssertionError("Workforce migration changed existing principals, customers or grants")
+    with fixture_db() as db:
+        if db.execute("""SELECT EXISTS(SELECT FROM workforce_account)
+                OR EXISTS(SELECT FROM workforce_session) OR EXISTS(SELECT FROM workforce_admin_event)""").fetchone()[0]:
+            raise AssertionError("Workforce migration created credentials or authority")
     if snapshot() != before or checked(delivered.manager.get(delivered.orders + "/cash"), 200) != cash_before:
         raise AssertionError("Upgrade changed orders or COD ledger")
     with fixture_db() as db:
@@ -195,7 +207,7 @@ def main():
     offer, = checked(shop.client.get("/v1/vendor/offers"), 200)["offers"]
     if (offer["indicativeQuantity"], offer["version"]) != (3, 1):
         raise AssertionError("Upgrade changed a shop's actual report")
-    print("Populated upgrade through 0021: preserved orders, custody, cash and legacy snapshots; "
+    print("Populated upgrade through 0022: preserved identities, grants, orders, custody, cash and legacy snapshots; "
           "grants, mixed cart, new encrypted checkout, multi-unit packing and replay passed.")
 
 

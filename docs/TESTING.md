@@ -1,5 +1,23 @@
 # Pilot test strategy
 
+## Workforce checkpoint
+
+**18 December 2026 · main at 33afbd4 plus local changes through [0022](../m1/migrations/0022_workforce.sql).** On Windows, CPython 3.14.7, Django 5.2.20 and disposable PostgreSQL 17.12, use `.\.venv\Scripts\python.exe -m m1.sandbox` with each argument below after [setup](../README.md#run-the-synthetic-m1-checkout-on-windows). These are local results, not live workforce or recovery sign-off.
+
+| Arguments | Evidence |
+|---|---|
+| `test --match m1.test_workforce` | **14/14** (18.093 s). [Credential and HTTP cases](../m1/test_workforce.py) include activation replay, weak passwords, disabled/suspended accounts, attempts across peers, MFA failure/concurrent reuse, expiry, session rotation, cookie/CSRF/origin controls, logout-all, credential changes, redaction and denial of administrative SQL. A real PostgreSQL lock wait orders a vendor write before withdrawal; even the same command key fails afterward. |
+| `test` | **143/143** in one final run, including the preceding 129 tests. Elapsed time included a long workstation interruption and is not a performance measurement. |
+| `workforce-smoke` | Passed. The [driver](../m1/workforce_smoke.py) uses a dedicated HTTPS server process, the per-run certificate, separate cookie jars and real activation, confirmation, logout and password-plus-factor login. Two vendors report availability and accept only their own orders. Manager denied outside site; rider denied manager actions, unassigned detail and other order. A genuine customer token fails even under the workforce cookie name. A once-valid acceptance retry fails after revoke; suspension closes rider access. Customer checkout uses the isolated Django fixture; no injected operator identities. |
+| `delivery-upgrade` | Passed populated 0021 → 0022 and replay, including prior stages. Compared principals, customers, staff/vendor grants, orders, custody, legacy snapshots and cash. No automatic workforce identities, owner, sessions or grants. |
+| `browser-smoke` | Passed Chrome 159.0.8154.59: both customer routes, CSRF rejection, lost reply recovery, replay, tracking and logout. Two purchases, one held unit, two bookings, one reservation and one pending vendor request. |
+| `two-vendor-smoke` | Passed the earlier customer browser plus fixture-worker path: two three-unit purchases delivered and closed separately for 20000 and 28000 paise. This is distinct from the new workforce HTTPS evidence. |
+| `restore-drill` | Passed fenced same-host restore after the direct COD journey: 9500 collected, 9000 acknowledged, 500 held. The drill now excludes workforce sessions and suspends restored accounts; this dataset had no enrolled workforce accounts. Populated factor recovery is not verified. |
+
+**Hydrogen handoff (SEC-01, FV-01/02, AT-13, P03/05/07/08):** compare [listener isolation](../m1/workforce_web.py), [credential/session locks](../m1/workforce.py), [factor handling](../m1/workforce_factor.py), [owner commands](../m1/workforce_admin.py), [grant triggers](../m1/migrations/0022_workforce.sql) and [runner privileges](../m1/sandbox.py). Check CSRF rotation, skipped/consumed codes, pending-factor expiry, re-invite refusal after confirmation, owner-only access, grant change vs replay and seller/site filters. The new HTTPS driver is not a workforce portal or authenticator-app test. See [bootstrap and open limits](SECURITY.md#local-workforce-accounts).
+
+**Earlier evidence follows.**
+
 **Pilot acceptance strategy, not a completed release run.** The [PRD §9 acceptance register](PRD.md#9-acceptance-cases-and-release-evidence) owns case IDs and mappings. The recorded synthetic runs cover parts of the AT and FV cases, not complete pilot acceptance. See the [current checkpoint](#revised-d01-address-encryption-and-hydrogen-review).
 
 ## Fixtures and evidence

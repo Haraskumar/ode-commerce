@@ -32,3 +32,18 @@ WEB_SETTINGS = {
                     for name in ("django.request", "django.security")},
     },
 }
+
+WORKFORCE_COOKIE = "__Host-ode_workforce"
+WORKFORCE_SETTINGS = {
+    **WEB_SETTINGS,
+    "WORKFORCE_WEB": True,
+    "M2_ALLOW_SYNTHETIC_STAFF": False,
+    "ROOT_URLCONF": "m1.workforce_web",
+    "CSRF_COOKIE_NAME": "__Host-ode_workforce_csrf",
+    "CSRF_COOKIE_SAMESITE": "Strict",
+    "MIDDLEWARE": [
+        "m1.workforce_web.WorkforceBoundary",
+        "django.middleware.csrf.CsrfViewMiddleware",
+        "m1.workforce_web.WorkforceCookie",
+    ],
+}

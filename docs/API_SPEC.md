@@ -1,5 +1,24 @@
 # API specification — local synthetic shopping, fulfilment and COD
 
+## Local workforce authentication
+
+Only the dedicated `workforce` runner serves this contract on `https://127.0.0.1:8765`. It exposes the existing `/v1/vendor/…` and `/v1/staff/…` commands, not customer login, checkout, delivery-code retrieval, account creation or grant administration. The customer demo remains separate. See [bootstrap and controls](SECURITY.md#local-workforce-accounts) and [role scope](PERMISSIONS.md#workforce-enforcement).
+
+Paths below are relative to `/v1/workforce/`. Same-origin HTTPS only; no Authorization header or client actor/role/scope claims. Use a cookie jar. Obtain a masked CSRF token before the first POST and again after each cookie change. For every unsafe request send the exact `Origin`, `X-CSRFToken` and JSON body (4096-byte limit, exact fields, no duplicates or query parameters). Existing operator command versions, idempotency keys, object scopes and projected responses are unchanged. Responses are no-store.
+
+| Request | Fields and successful result (200) |
+|---|---|
+| GET `csrf` | `{csrfToken}`; the CSRF cookie is HttpOnly. |
+| POST `activate` | `{login, invitation, password}`. Consume the invitation and set the individual password. Return `{confirmationRequired:true, lookupCodes:[…]}` once with a short-lived **enrolment-only** cookie. Transfer the list to a separate protected device or offline record. Do not log or persist it in the web client. |
+| POST `confirm` | `{code}` from the first position in the new list. Activates the factor, consumes that code, rotates the cookie and returns `{authenticated:true}`. No operator access before confirmation. |
+| POST `login` | `{login, password, code}` together. Supply a fresh code from the current record. Success replaces the presented session and returns `{authenticated:true}`. The server looks up the principal. |
+| GET `session` | `{authenticated:true, principalId}` for the current full session only. A principal ID never authorizes requests. |
+| POST `logout` / `logout-all` | `{}` → `{authenticated:false}`; clear the cookie and revoke this session (idempotent) or all the account's sessions (requires full session). |
+| POST `change-password` | `{password, code, newPassword}` in a full session. Verify current credentials, invalidate all sessions and return `{authenticated:false}`. Sign in again. |
+| POST `replace-factor` / `confirm-replacement` | Start with `{password, code}` from a full session using the current record; same one-time response shape as activation. Confirm with `{code}` from the first new position in that same session within ten minutes. Until confirmation the old factor remains in force. Success invalidates all old sessions, installs a new cookie and returns `{authenticated:true}`. |
+
+Codes are strings, not delivery or customer OTPs. Use the 32 entries in order: accepting a later position retires every prior one. Replace before exhaustion. No recovery, resend of the list or staff override. No authenticator-app TOTP dependency is installed. A failed authentication or invalid session returns 401 `authentication_failed`, malformed input or unacceptable password 400, CSRF/origin/role denial 403, inaccessible object 404, budget exhaustion 429 `try_later`, and unavailable factor protection 503 `factor_unavailable`. A rejected login never downgrades MFA. Do not blindly retry a consumed invitation or code.
+
 ## Customer destinations and same-seller carts
 
 The supported browser checkout requires a manually entered or owned saved destination. Site and locality must match an active configured service area on the server; the client cannot activate coverage or establish serviceability from an arbitrary street string. No map or address provider is involved.
@@ -31,7 +50,7 @@ A mixed-seller add/replace returns 409 `unsupported_partner_basket` without chan
 
 ## Direct shop packing, pickup and COD
 
-For the **one accepted shop / immediate COD** route only. The shop sells all its lines. Neither its reported availability nor its acceptance is packing completion. These local commands use the established synthetic staff channel and actual PostgreSQL grants, not a production login.
+For the **one accepted shop / immediate COD** route only. The shop sells all its lines. Neither its reported availability nor its acceptance is packing completion. These commands accept the local workforce session or the separate in-process staff fixture, always with live PostgreSQL grants.
 
 | Actor / endpoint | Contract |
 |---|---|
@@ -63,7 +82,7 @@ The receipt/acceptance commands end at confirmation or hold. Confirmed direct or
 
 ## M4 prerequisite: private partner offer availability
 
-Only a typed, in-process staff fixture with a current grant to a non-ODE seller may report stock ([P03](PERMISSIONS.md)). No browser login, seller selector or seller administration endpoint. This API does not enable partner checkout.
+Only an authenticated vendor or isolated in-process staff fixture with a current grant to a non-ODE seller may report stock ([P03](PERMISSIONS.md)). No seller selector or seller administration endpoint. The report itself does not enable partner checkout.
 
 | Operation | Contract |
 |---|---|
@@ -76,7 +95,7 @@ A report alone never enables customer checkout. The single-shop route above addi
 
 ## M3: packed godown order to rider cash reconciliation
 
-**Scope:** godown COD and the shared final-mile steps for [direct shop COD](#direct-shop-packing-pickup-and-cod), using the same disposable staff fixture and live grant checks as M2 (P05/P07); no rider login by HTTP header, no public staff portal. Only a verified **customer session** can retrieve its own delivery code, including through the existing CSRF-protected cookie transport. This is not a login OTP, provider payment result or cash acknowledgement.
+**Scope:** godown COD and the shared final-mile steps for [direct shop COD](#direct-shop-packing-pickup-and-cod), using workforce sessions or the isolated fixture and live grant checks (P05/P07); no rider login by HTTP header, no public staff portal. Only a verified **customer session** can retrieve its own delivery code, including through the existing CSRF-protected cookie transport. This is not a login OTP, provider payment result or cash acknowledgement.
 
 | Actor / operation | Inputs and result |
 |---|---|

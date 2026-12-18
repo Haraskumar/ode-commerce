@@ -23,9 +23,12 @@ class LoopbackBoundary:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    def enabled(self):
+        return settings.ODE_BROWSER_DEMO and not settings.WORKFORCE_WEB and identity.local_enabled()
+
     def __call__(self, request):
         try:
-            permitted = (settings.ODE_BROWSER_DEMO and identity.local_enabled()
+            permitted = (self.enabled()
                          and not settings.M1_ALLOW_SYNTHETIC_ACTOR and request.is_secure()
                          and request.get_host() == AUTHORITY and request.META.get("REMOTE_ADDR") == "127.0.0.1")
         except DisallowedHost:

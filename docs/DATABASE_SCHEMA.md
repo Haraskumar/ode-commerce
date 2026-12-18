@@ -6,6 +6,12 @@
 
 **Review basis:** [independent review, including Hydrogen findings 1–20](ODE-Database-Design-Review.md). Its failure scenarios inform proposed acceptance checks, not policy approvals or evidence from a running database.
 
+## Workforce extension at 0022
+
+[Forward migration](../m1/migrations/0022_workforce.sql) adds one `workforce_account` per participating principal, a unique normalized login and at most one bootstrap owner. It creates no accounts, role grants or customer links. `workforce_session` stores only a token digest, principal, enrolment state, times and optional sealed pending factor. `workforce_budget` stores scoped counters. `workforce_admin_event` and `workforce_security_event` separate provisioning audit from self-service events. The [runner](../m1/sandbox.py) grants distinct database capabilities only for workforce runs and tests.
+
+The principal and account precede the session in the request lock order. Successful factor consumption advances the stored position under the account lock. Principal enablement, credential, owner/suspension and staff/vendor grant changes invalidate affected sessions in the same transaction. Existing seller, site, assignment, bill and custody tables retain their meaning. Older customer and operator fixture rows are not upgraded into interactive accounts. See the [populated rehearsal](TESTING.md#workforce-checkpoint). Rebuild a separate disposable cluster at 0021 for local rollback; do not reverse authentication or audit history in place.
+
 ## Implemented local schema through 0021
 
 These are the PostgreSQL fixture contracts, not the full proposed pilot dictionary below. [D01](DECISIONS.md) routes by seller, not pack count. Own-only orders reserve lots and pack at the godown. One eligible shop can fulfil all its offers and quantities directly. Two shops or ODE plus partner require consolidation; this checkout rejects them. No mixed dispatch, invoice issuance or fee-issuer decision is implied.

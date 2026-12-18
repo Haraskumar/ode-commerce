@@ -1,6 +1,6 @@
 # Pilot permissions: actions, objects and fields
 
-**Proposed enforcement contract, pending owner review; not implemented or tested.** [PRD §7](PRD.md#7-staff-workflows-and-data-access) sets role boundaries. This matrix describes how to enforce them, not a grant of new authority. [ADR-0004](adr/0004-identity-sessions.md) proposes revocable sessions; [API specification](API_SPEC.md) is pending. P01–P10 are review references, not endpoint names.
+**Pilot design with limited local implementation.** [PRD §7](PRD.md#7-staff-workflows-and-data-access) sets role boundaries. This matrix is not itself a grant of new authority. See [ADR-0004](adr/0004-identity-sessions.md) and the [local API contract](API_SPEC.md#local-workforce-authentication). P01–P10 are review references, not endpoint names.
 
 **Decision rule on every private path:** derive principal and live grants from the trusted session → check action → restrict query by owner, seller, site, zone, ticket or active assignment → check current state/version → allowlist input and output fields. Deny when scope is absent. A role or a known order reference is insufficient. For mutations, recheck current grant and object scope at the decision to commit. Lists, detail, search, exports, downloads, queued notifications and command replay use the same policy. Audit sensitive changes with actor, reason, time and resource; no raw contact, codes or credentials.
 
@@ -16,6 +16,20 @@
 | P08 Owner | Control privileges and policy; grant/revoke only through privileged, audited commands. | Privileged MFA; disabled principal/expired session cannot act. Policy changes apply prospectively, not by rewriting historic bills. | Revoke staff grant while session active; next private action/replay denied even if token not expired. Verify resulting audit record. |
 | P09 Worker / provider ingress | Ingress authenticates provider evidence; worker executes recorded internal intent with limited DB access. Not a staff login. | Untrusted payload cannot choose seller, actor, payable or final delivery state. Check current recipient/scope/version before disclosing or preparing. Reconcile actual receipts even if order cancelled. | Replay expired prepare job → no preparation; late genuine receipt → finance review/refund, not reopened order. |
 | P10 Operator / reporting access | Restricted restore and sanitized operational projections only for an assigned operational purpose. | Not a new product role. Separate migration, runtime, reporting and backup credentials. No ordinary staff log/backup browsing; no test harness in production. | Reporting view lacks phone, bill objects and codes; restore rehearsal cannot send external events. |
+
+## Workforce enforcement
+
+The [restricted console](SECURITY.md#local-workforce-accounts) creates an individual principal and a single account, never a binding selected by a caller. The HTTPS listener resolves the session, not a role header. Each role still requires a live grant on each object, including reads, writes and successful retries.
+
+| Console role | Scope UUID | Allowed local authority |
+|---|---|---|
+| `vendor` (P03) | Non-ODE seller | Own listed offers, availability and own requests, packing and handover. No other shop's order or private stop. |
+| `rider` (P05) | ODE site | Own assigned tasks in scope; doorstep only for the in-transit holder. Own history and cash ledger stay separate. |
+| `manager` (P07) | ODE site | Existing manager actions at that site only. Zone is derived from the site. No grant control. |
+| `manager-zone` (P07) | Active zone | Same manager role with a zone-wide grant and null site, not a new role. |
+| P08 owner | One-time console bootstrap only | Fresh password and second factor for each administrative command. No inherited operational grants or self-assignment. |
+
+Grant and revoke refer to the same exact role/scope. A change revokes all affected sessions, even when another grant remains. Suspension closes live grants and blocks authentication. Reassignment still revokes object access through live assignment checks without erasing custody or historical money. No workforce grants for customer, support or packer are introduced; existing fixture paths run only in isolated modes. Administrative events record actor, account, action/reason, database time and grant reference, role and scope where applicable. No new financial approval limits or recovery authority.
 
 ## First checkout command (M1 proposal)
 

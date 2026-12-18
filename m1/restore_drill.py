@@ -37,7 +37,8 @@ def run(pg, folder, port, password, env, recovery):
     pg_env.update(PGHOST="127.0.0.1",PGPORT=str(port),PGUSER="ode_fixture",PGPASSWORD=password)
     with tempfile.TemporaryFile(dir=folder) as archive:
         subprocess.run([pg/"pg_dump.exe","--no-password","--format=custom",
-                        "--exclude-table-data=public.customer_session",source],
+                        "--exclude-table-data=public.customer_session",
+                        "--exclude-table-data=public.workforce_session",source],
                        env=pg_env,stdout=archive,check=True)
         archive.seek(0)
         subprocess.run([pg/"pg_restore.exe","--no-password","--single-transaction","--exit-on-error",
@@ -50,7 +51,10 @@ def run(pg, folder, port, password, env, recovery):
         restored.execute("UPDATE staff_grant SET ended_at=now() WHERE ended_at IS NULL")
         restored.execute("UPDATE vendor_grant SET ended_at=now() WHERE ended_at IS NULL")
         restored.execute("UPDATE login_subject SET recovery_hold=true, verifier=NULL, expires_at=NULL")
+        restored.execute("UPDATE workforce_account SET suspended=true,invitation=NULL,invite_until=NULL")
         if restored.execute("""SELECT EXISTS (SELECT FROM customer_session)
+            OR EXISTS (SELECT FROM workforce_session)
+            OR EXISTS (SELECT FROM workforce_account WHERE NOT suspended OR invitation IS NOT NULL)
             OR EXISTS (SELECT FROM staff_grant WHERE ended_at IS NULL)
             OR EXISTS (SELECT FROM vendor_grant WHERE ended_at IS NULL)
             OR EXISTS (SELECT FROM login_subject WHERE NOT recovery_hold)""").fetchone()[0]:

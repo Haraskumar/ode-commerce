@@ -15,6 +15,8 @@
 
 **Owner approval:** Pending. See the [pilot design](../ARCHITECTURE.md) and [decision register](../DECISIONS.md).
 
+**Scoped exception — D05c (18 December 2026).** Local workforce only. Bind an individual password verifier to an internal principal, not to a client-supplied role or an existing customer. Require the second factor on every login and fresh credentials on owner commands. The dedicated loopback listener and console have different database capabilities. Opaque, digest-backed sessions let the existing PostgreSQL transaction serialize grant withdrawal and sensitive retries. Deny fixture selection on the listener. The local [factor and session design](../SECURITY.md#local-workforce-accounts) uses the existing dependencies; unlike an authenticator app, its offline possession record is finite. No production provider, recovery policy or replacement authority was approved.
+
 **Scoped exception — D05b:** Haras subsequently chose same-origin web/API, a host-only HttpOnly cookie and Django CSRF for the local customer browser slice. The implementation uses HTTPS, Secure, SameSite=Lax and the existing digest-backed sessions. No new session store, live SMS contract, production domain or native transport is approved. The earlier evidence note describes the preceding in-process slice.
 
 **Local evidence boundary (8 December 2026):** the disposable [customer login harness](../API_SPEC.md#disposable-customer-login-and-session-lifecycle) exercises server-side verification and revocation through an in-process test channel. It neither implements a production web/mobile transport nor approves this ADR. Haras still chooses the web/mobile session transport, internal or managed identity, the real OTP provider and the recovery policy before real-user access.
