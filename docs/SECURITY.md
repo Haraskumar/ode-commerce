@@ -4,6 +4,10 @@
 
 [PyOTP 2.12.5 on PyPI](https://pypi.org/project/PyOTP/2.12.5/) (MIT, no provider fee) implements standard TOTP and provisioning, including [actual matched counter verification](https://pyauth.github.io/pyotp/). Its 10 December 2026 pure Python wheel requires Python ≥3.10, supports 3.14 and has no mandatory transitive dependencies. Checked PyPI's verified GitHub Actions attestation ([release workflow](https://github.com/pyauth/pyotp/blob/f1bb10af791fcfb240a8d002deaf22b5933d3908/.github/workflows/release.yml)), non-yanked release metadata and matching wheel SHA-256 in [the lock](../requirements-m1.lock). Installed with binary-only hash enforcement on CPython 3.14.7; pip check passed. No advisories listed for the release in PyPI metadata or [upstream advisories](https://github.com/pyauth/pyotp/security/advisories) at review, not a security guarantee. Recheck at upgrades. Django alone does not provide this verifier; the former list was finite. No QR package or third-party secret transfer.
 
+## N1A persistent local console
+
+Use the [private Windows runbook](LOCAL_OWNER.md) on a dedicated synthetic cluster. The console has no web application, checkout login or customer authentication. Local enrolment requires the existing invitation and password checks plus proof of a privately supplied new authenticator key, all in one transaction. It issues no cookie. The provisioning login can confirm an initial factor only; it cannot replace an enrolled factor or release a hold. Account administration retains the existing owner checks, throttling and single-use TOTP steps. Site grants are limited to the selected site or its individual shops. The owner is not automatically an operator.
+
 ## Local workforce accounts
 
 [Local contract](API_SPEC.md#local-workforce-authentication) · [Permissions](PERMISSIONS.md#workforce-enforcement) · [Review evidence](TESTING.md#workforce-checkpoint). Disposable, fictional identities only. This is not live identity proofing, a production key service or approval of recovery policy.

@@ -1,4 +1,5 @@
 """Owner-only commands on a provisioning connection unavailable to the HTTP worker."""
+from contextlib import contextmanager
 from datetime import timedelta
 import re
 from uuid import UUID
@@ -18,7 +19,8 @@ COMMANDS = set(REASONS) | set(HOLDS) | {"status"}
 
 
 def require_console():
-    if (not settings.ODE_DISPOSABLE or settings.ODE_BROWSER_DEMO or settings.WORKFORCE_WEB
+    if (not (settings.ODE_DISPOSABLE or getattr(settings, "ODE_LOCAL_OWNER", False))
+            or settings.ODE_BROWSER_DEMO or settings.WORKFORCE_WEB
             or "provision" not in connections):
         raise Denied(403,"provisioning_unavailable")
 
@@ -60,6 +62,10 @@ def bootstrap(login: str, invitation: str) -> UUID:
 def change_grant(cur, actor, target, action, role, scope):
     if role not in ("vendor","rider","manager","manager-zone") or not isinstance(scope,UUID):
         raise ValueError("expected role and scope UUID")
+    if getattr(settings, "ODE_LOCAL_OWNER", False) or getattr(settings, "ODE_OWNER_SITE", None):
+        from .provision import check_grant
+        if check_grant(cur, target, action, role, scope):
+            return  # A repeated live grant must not revoke sessions or duplicate the audit.
     if role=="vendor":
         if action=="grant":
             row = first(cur,"""INSERT INTO vendor_grant(principal_id,seller_id)
@@ -93,6 +99,16 @@ def manage(owner: str, password: str, code: str, action: str, login: str, *,
     owner,login = workforce.login_name(owner),workforce.login_name(login)
     if action not in COMMANDS or action=="bootstrap" or owner==login:
         raise Denied(403,"not_permitted")
+    with owner_action(owner, password, code) as (cur, actor):
+        return apply_change(cur,actor,action,login,invitation,role,scope)
+
+
+@contextmanager
+@sensitive_variables()
+def owner_action(owner: str, password: str, code: str):
+    """One authenticated, audited command per proof, including provisioning services."""
+    require_console()
+    owner = workforce.login_name(owner)
     # A burst of failed public sign-ins must not prevent an owner revoking access.
     workforce.throttle("console","console:"+owner,using="provision")
     with transaction.atomic(using="provision"), connections["provision"].cursor() as cur:
@@ -104,7 +120,8 @@ def manage(owner: str, password: str, code: str, action: str, login: str, *,
             with transaction.atomic(using="provision"):
                 if not account["is_owner"]:
                     raise Denied(403,"owner_required")
-                return apply_change(cur,account["principal_id"],action,login,invitation,role,scope)
+                yield cur, account["principal_id"]
+                return
         except (Denied,ValueError,DatabaseError) as exc:
             failure = exc
     raise failure

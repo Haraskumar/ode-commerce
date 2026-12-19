@@ -29,3 +29,4 @@ coverage/
 *.aab
 .vscode/*.local.json
 .tmp/
+.ode-local/

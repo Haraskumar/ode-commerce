@@ -1,5 +1,17 @@
 # Pilot test strategy
 
+## N1A owner proof
+
+19 December 2026 · [Windows runbook](LOCAL_OWNER.md) · [integration runner](../m1/test_local_owner.py). Baseline b5f816d: Helium's post-fix verdict covered the prior 153 tests and four smokes, **not** this batch.
+
+| Command / environment | Observed locally |
+|---|---|
+| `.\.venv\Scripts\python.exe -m m1.test_local_owner` · dedicated synthetic database | Migrations twice, no business seed, first-owner invitation/MFA including bad confirmation and duplicate bootstrap, role privileges, two Bayad shops, site manager and rider, shared SKU, independent offers, grant and setup replay. Compared the complete selected-site snapshot including IDs and verified stock first in a **new process**, then after a **stop/start of this test cluster**. Held account could not be re-invited. An independently configured Ode site could not move, edit or grant access to Bayad shops. |
+| Same command · second disposable cluster | Existing fictional customer challenge/session, same-site and cross-site catalogues, zero/vendor-only stock, missing balance → hold, excess quantity denial, unlisting and per-seller prices. A two-pack Bayad acceptance blocked a concurrent ceiling decrease, then the decrease failed; replays neither replenished nor double-released. Cancellation restored both units. Ode vendor activated with TOTP and accepted via the workforce request boundary; wrong shop denied. Covers parts of AT-02, AT-04–06, AT-10 and AT-13, not live fulfilment. |
+| `.\.venv\Scripts\python.exe -m m1.sandbox test` | 153/153 passed before narrowing the additional factor privilege. After that change the two-cluster proof and `test --match m1.test_workforce` (22/22) passed. |
+
+Windows sandbox restricted-token error 87 required running PostgreSQL outside that sandbox. The proof uses isolated directories, generated test-only inputs in place of terminal typing, an advancing authentication clock and real PostgreSQL transactions; initdb uses a temporary password file instead of the runbook's interactive `-W`. All started clusters stopped. No real authenticator device, manual terminal rehearsal, browser smokes, backup restore or launch approval implied. Independent recheck remains with Helium.
+
 ## Four portal UI checks
 
 **19 December 2026 · local UI batch on f5b6b00.** Use the [Windows sandbox runner](../README.md#run-the-synthetic-m1-checkout-on-windows) with the arguments below. All records were synthetic. The Windows process sandbox blocked PostgreSQL startup with error 87. The documented runner succeeded outside that sandbox. A pre-existing pair of listeners occupied 8765 and 8766. Chrome rejected the mismatched certificate before sign-in. The browser and HTTPS checks used separate harness copies under `.tmp` with alternate loopback ports in the listeners, exact origins and drivers, and the existing pinned PostgreSQL binary path. Browser assets were unchanged between the checkout and these copies. The browser retained per-run certificate pinning.

@@ -1,23 +1,25 @@
-# ODE Commerce | Product requirements for the Ode pilot
+# ODE Commerce | Product requirements for the Gujarat pilot
 
 **Version 1.1 · 7 December 2026 · Haras, product owner · `docs/PRD.md`**
 
-Launch a customer app and a website for doorstep delivery in Ode, Anand, Gujarat. A customer places one order across godown and local partner stock. **ODE sells and bills for its own goods. Each partner shop sells and bills for its own items.** ODE coordinates collection, delivery and customer support across the whole order. The primary measure of success is whether customers come back and buy again.
+Launch a customer app and a website for doorstep delivery in one selected area of Gujarat: Bayad (Aravalli) or Ode (Anand). A customer places one order across godown and local partner stock. **ODE sells and bills for its own goods. Each partner shop sells and bills for its own items.** ODE coordinates collection, delivery and customer support across the whole order. The primary measure of success is whether customers come back and buy again.
 
 This pilot baseline incorporates the founder's decisions. Section 9 gives the acceptance cases. Section 10 records the operating assumptions and commercial terms still to settle.
 
 ## 1. Customers, purpose and launch scope
 
-The primary customer is an Ode household restocking groceries, snacks, personal care, stationery or household essentials. The customer needs to see what is available, what delivery will cost and when the full order can arrive. The operating team needs to know who has each item, who can change the order and who holds the customer's payment.
+The primary customer is a household in the selected area restocking groceries, snacks, personal care, stationery or household essentials. The customer needs to see what is available, what delivery will cost and when the full order can arrive. The operating team needs to know who has each item, who can change the order and who holds the customer's payment.
 
 | Surface | Required at launch |
 |---|---|
 | Customer mobile app and website | Two customer entry points with the same catalogue, prices, stock, language choice, wallet and order history. Deliver an installable customer app. Android is the working mobile platform from the original draft. |
 | Rider | Private, mobile-friendly login with the full collection, delivery and cash workflow. A signed, private Android app is optional within the ₹2,000 rider-app budget. Use web login if the incremental cost exceeds ₹2,000. Web is the planning baseline while cost is unknown. |
 | Godown, partner, admin and support | Mobile-friendly packing and vendor portals, an admin dashboard, and a scoped support view. A manager can cover support during the pilot. All clients share one backend. |
-| Service area and time | Start with one household. The target is to enable the whole of Ode within 2–3 days of the first household pilot. The manager activates areas as coverage is verified. Delivery operates daily from 6:00 am to 10:00 pm, India time. |
+| Service area and time | Start with one household. The target is to enable the selected pilot area within 2–3 days of the first household pilot. The manager activates areas as coverage is verified. Delivery operates daily from 6:00 am to 10:00 pm, India time. |
 
 **Pilot scope** includes guest checkout, three languages, one godown, approved partner shops, immediate and flexible delivery, billing, customer notifications, packing, rider assignment, refunds and repeat-purchase measurement. WhatsApp order entry is deferred. The shortage-confirmation phone call is part of launch.
+
+**N1A local foundation (19 December 2026).** The owner provisions one selected site per console run, its shops and terms, shared catalogue identities, prices, MRPs, listing and verified ceilings. Vendors independently report indicative stock. Test site and seller IDs, not names, for access. Existing checkout still validates the selected locality against that site's zone. No launch location or live operating limits are chosen by this rehearsal.
 
 **Longer-term scope** includes additional towns and godowns, assisted order entry, iOS distribution if chosen, live rider GPS, route optimization, barcode automation, advanced vendor settlement, loyalty, voice search and demand forecasting. Use configurable zones, warehouse and vendor scopes from the start. Future locations and features have no launch dependency.
 
@@ -154,7 +156,7 @@ Track recommendation impressions, additions and fulfilled purchases with minimal
 | Case and requirements | Scenario | Observable result |
 |---|---|---|
 | AT-01 · CUS-01, CUS-02 | New app installation and first web visit in each of the three languages | Language choice is available before shopping and persists. A guest can browse, verify at checkout and retrieve their order. Changing profile language updates subsequent order messages. |
-| AT-02 · CUS-02, ADM-04 | Try an inactive address, an immediate delivery that would run past closing and a feasible 24-hour window | Inactive address cannot check out. The customer sees a feasible alternative time and its charge. Deliveries stay within the active Ode area and operating hours. |
+| AT-02 · CUS-02, ADM-04 | Try an inactive address, an immediate delivery that would run past closing and a feasible 24-hour window | Inactive address cannot check out. The customer sees a feasible alternative time and its charge. Deliveries stay within the configured active area and operating hours. |
 | AT-03 · CUS-03, ADM-04 | Ordinary immediate baskets with eligible amounts ₹98.99, ₹99, ₹99.99, ₹100, ₹199.99, ₹200, ₹249.99 and ₹250 | The respective fees are ₹20, ₹10, ₹10, ₹10, ₹10, ₹5, ₹5 and ₹0. A nonempty excluded-only immediate basket costs ₹20 to deliver. The same basket's 24-hour option costs ₹0. |
 | AT-04 · CUS-03, ADM-06 | Skip an add-on, add an eligible item, then try an excluded or sold-out one | Skipping preserves the order. Adding updates the bill once. An excluded item leaves the eligible subtotal unchanged. A sold-out item cannot be added. |
 | AT-05 · ADM-03, VEN-02, PKG-02 | Buy multiple units/products from one shop, then try a two-shop or godown-plus-vendor basket | Direct order has a verified shop-to-rider handover and no godown stop. Each consolidated order has a godown receipt for every partner line, one packed order and one final rider. Mixed checkout and receipt show the vendor-delay notice. |

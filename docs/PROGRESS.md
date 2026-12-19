@@ -101,5 +101,9 @@ The disposable suite passed 150/150. Customer, two-vendor, operator and workforc
 
 Corrected first-send versus uncertain checkout recovery, server search and cursor loading, explicit owned-cart resume, workforce validation and throttle scoping, offline recovery, operator reads, COD display, private-stop expiry and demo port collisions. [Targeted verification](TESTING.md#targeted-rehearsal-corrections--19-december-2026) is local only. No order-history API, permission, payment, schema or release change. F-10 remains open: do not enter real addresses; editing a selected saved entry can overwrite it. Independent full regression is pending.
 
+## 19 December 2026 - N1A, local only
+
+On b5f816d (Helium's accepted UI batch), added [dedicated synthetic owner provisioning](LOCAL_OWNER.md), scoped area/shop setup, stable SKU and offer commands, and audited absolute stock corrections (D10c/D11). [Local evidence](TESTING.md#n1a-owner-proof) separates database persistence from disposable ordering. Independent Helium review, CSV and launch preparation remain pending. No live resources or release.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

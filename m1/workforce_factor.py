@@ -25,7 +25,7 @@ def legacy(factor) -> bool:
 @sensitive_variables()
 def cipher(principal: UUID, nonce: bytes, header: bytes, keys=None):
     # The fenced restore process supplies its own retained ring without loading web settings.
-    if keys is None and not settings.ODE_DISPOSABLE:
+    if keys is None and not (settings.ODE_DISPOSABLE or getattr(settings, "ODE_LOCAL_OWNER", False)):
         raise ValueError("invalid environment")
     if header==LEGACY:
         key = bytes.fromhex(settings.WORKFORCE_FACTOR_KEY or "")

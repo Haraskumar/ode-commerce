@@ -1,8 +1,10 @@
 # ODE Commerce (working title)
 
-ODE Commerce is a planned doorstep delivery service for households in Ode, Anand, Gujarat. Customers will be able to order daily essentials from ODE’s godown and local partner shops through a mobile app or website, in Gujarati, Hindi or English. The main pilot question is whether customers come back for a second order.
+ODE Commerce is a planned doorstep delivery service for households in one configured Gujarat pilot area: Bayad (Aravalli) or Ode (Anand). Customers will be able to order daily essentials from ODE’s godown and local partner shops through a mobile app or website, in Gujarati, Hindi or English. The main pilot question is whether customers come back for a second order.
 
 **Current stage — synthetic backend slice.** M1 checkout runs locally against a disposable PostgreSQL 17 cluster. The customer app technology, production hosting, later workflows and live integrations remain open.
+
+For persistent synthetic owner setup, follow the [Windows N1A runbook](docs/LOCAL_OWNER.md). It uses a separate local database, site UUID and MFA console, not the disposable customer or workforce servers.
 
 ## How an order works
 

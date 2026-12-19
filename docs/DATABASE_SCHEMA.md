@@ -1,6 +1,12 @@
 # Pilot database design: from checkout to cash handover
 
-**Status:** the broader pilot schema remains proposed. D05a approves PostgreSQL 17 for the synthetic M1 migration only. Use the [PRD](PRD.md) and [decision register](DECISIONS.md) for business authority.
+## N1A: local owner setup and verified units
+
+Under [0013](../m1/migrations/0013_partner_receipt.sql) as revised by [0020](../m1/migrations/0020_shop_manifests.sql), `partner_verified_stock.units` is an **absolute cumulative ceiling per offer**, across sites, not the current shelf count or a delta. Free = ceiling minus original goods quantities of **every accepted, non-cancelled order**, including packed, dispatched and delivered goods. To record a recount, add newly verified uncommitted packs to that already claimed/consumed quantity. Pending or held inquiries do not claim. Cancellation releases the claim; no receipt or catalogue write replenishes it. Without a ceiling the latest positive vendor report permits an inquiry but never acceptance. Otherwise the report further caps free units; zero or no report means unavailable.
+
+The separate correction command locks the same offer as acceptance **before** reading the committed balance, then rejects any ceiling below claims. Cancellation can only lower the bound. The owner audit stores previous and new ceilings and the observed commitment. No migration fabricates a balance or rewrites an existing order.
+
+**Status:** the broader pilot schema remains proposed. D05a covers disposable M1; D11 covers the dedicated synthetic N1A console. Use the [PRD](PRD.md) and [decision register](DECISIONS.md) for business authority.
 
 **Repository check.** The architecture now separates order receipt from preparation authority, provisional partner stock from accepted claims, physical return from sellable inventory, and customer refunds from seller and fee adjustments. It specifies manager-connected shortage calls, a rider exit for pending doorstep UPI, scoped product requests and separate commercial/upload checks for invoices. The shared web/Android stack is still a [shortlist](adr/0002-client-runtime.md). The [API](API_SPEC.md) documents local endpoints; the [permission matrix](PERMISSIONS.md), approval limits and production recovery procedures remain design inputs. The architecture names a refund ceiling and durable effects but does not give their database guard keys; this draft proposes them. The [money ADR](adr/0003-money-boundary.md) does not establish a fee issuer, provider capability or funding agreement.
 
