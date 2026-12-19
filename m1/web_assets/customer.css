@@ -1,0 +1,121 @@
+.demo { background:#123f35; color:#fff3d4; font-size:.875rem; font-weight:540; text-align:center; padding:7px 14px }
+nav { width:100%; gap:5px }
+nav button { flex:1; font-size:.94rem; padding:8px 4px; gap:5px; background:transparent }
+nav button.current { background:var(--mint); color:var(--brand) }
+#logout { font-size:.91rem; padding-inline:4px }
+#login { gap:18px }
+.number { font-size:1.45rem; letter-spacing:.025em }
+#mailbox,#delivery-code { font-size:1.5rem; font-weight:720; letter-spacing:.12em }
+#delivery-code:not(:empty) { padding:12px; text-align:center; color:var(--brand); background:var(--mint); border-radius:14px }
+#delivery-code:empty { display:none }
+.center { max-width:610px; margin-inline:auto }
+fieldset { border:none; padding:0 }
+.layout { display:grid; gap:16px; align-items:start }
+.layout>.stack { gap:13px }
+#destination-link { justify-content:flex-start; padding:0; margin-block:-10px; text-align:left; width:100% }
+#where { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:610 }
+.hero {
+    position:relative; isolation:isolate; overflow:hidden; color:#103e32;
+    background:linear-gradient(108deg,#fff1c7,#ffe195); border-radius:18px; padding:16px;
+    display:flex; align-items:center; min-height:138px;
+}
+.hero>svg { position:absolute; bottom:0; right:0; width:49%; max-height:100%; z-index:-1 }
+.hero>div { width:59% }
+.hero h1 { font-size:clamp(1.32rem,5.85vw,2.6rem); margin:6px 0; white-space:pre-line; line-height:1.09 }
+.hero h1:is(:lang(gu),:lang(hi)) { line-height:1.28 }
+.hero p { display:flex; align-items:center; gap:6px; font-size:.9rem; font-weight:570 }
+.hero .kicker { font-size:.78rem }
+.hero p svg { display:none }
+.search { flex:1; padding-inline-start:13px; gap:0; background:white; border:1px solid #6d877c; border-radius:13px; color:var(--muted) }
+.search input { border:0; color:var(--ink); flex:1; min-height:50px }
+#browse { padding:9px; min-height:52px; font-size:.94rem }
+#filters { gap:6px }
+#filters button { padding:8px 11px; flex:initial; border-radius:24px; font-size:.94rem }
+.shop-title { gap:7px; margin-bottom:10px }
+.shop-title .minor { font-size:.9rem }
+.shop-title .inline { gap:6px }
+.shop-title h2 { font-size:1.13rem }
+.shelf { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px }
+.product { display:flex; flex-direction:column; padding:9px; gap:9px; border-radius:17px }
+.product h3 { font-size:1.04rem }
+.art { display:grid; place-items:center; background:#f5efdf; height:96px; border-radius:12px; color:#835d24 }
+.art .icon { height:55%; width:auto; stroke-width:1.15 }
+.shelf article:nth-child(even) .art,.own .art { background:#e6f2ea; color:#306755 }
+.price { font-size:1.18rem; color:var(--brand); font-weight:760 }
+.product .row { gap:5px }
+.product .details { display:grid; gap:4px; margin-bottom:auto }
+.product .light { color:var(--brand); background:#eff9f3; border-color:#7dac97 }
+.step { display:flex; align-items:center; background:var(--brand); border-radius:12px; color:white; justify-content:space-between }
+.step button { padding:0; min-width:46px; font-size:1.35rem }
+.step button.quantity { font-size:1rem; font-weight:740; padding-inline:4px; min-width:44px; text-decoration:underline; text-underline-offset:4px }
+.step button:focus-visible { outline-offset:-4px; outline-color:var(--sun) }
+.step b { min-width:24px; text-align:center }
+.shop-note { margin-top:10px; font-size:.9rem; color:var(--muted) }
+.line { display:flex; gap:11px; align-items:flex-start; padding-block:14px; border-bottom:1px solid var(--line) }
+.line:first-child { padding-top:0 }
+.line .step { margin-top:9px; max-width:144px }
+.line .pict { width:40px; height:44px }
+.line .description { flex:1 }
+.line .price { font-size:1.07rem }
+.totals { display:grid; gap:10px }
+.reference { user-select:all; font-variant-numeric:tabular-nums; font-size:.93rem }
+#summary { display:none }
+#bar {
+    position:sticky; bottom:0; z-index:2; margin-inline:-14px; padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+    background:white; border-top:1px solid var(--line); box-shadow:0 -3px 18px #182e2710;
+}
+#bar button { text-align:start; padding:8px 15px; gap:5px }
+#bar small { font-size:.87rem; color:#e0f5e8 }
+main:has(#shop:not([hidden]) #bar:not([hidden])) { padding-bottom:0 }
+#shop:has(#bar:not([hidden])) { min-height:calc(100dvh - 168px); grid-template-rows:1fr auto }
+#quantity-form { margin-top:14px }
+#status.error { position:sticky; top:4px; z-index:3 }
+#status[data-step=working] { position:fixed; top:10px; width:max-content; max-width:90vw; inset-inline:0; z-index:4 }
+#address-page .row h1,#review .row h1 { flex:1 }
+#order-detail h2 { font-variant-numeric:tabular-nums }
+@media(max-width:410px) {
+    .top { gap:4px }
+    .brand { font-size:1.28rem }
+    .brand svg { width:32px }
+    .line .pict { display:none }
+    .hero { padding:13px; min-height:126px }
+    #browse .icon { display:none }
+    nav button { flex:auto }
+    #filters button { padding-inline:9px }
+}
+@media(max-width:549px) {
+    .layout>.stack { gap:11px }
+    .product .details { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:3px }
+    .product .details h3 { width:100% }
+    .product .details .price { font-size:1.09rem }
+    .art { height:80px }
+    .product { gap:7px }
+    #destination-link { margin-block:-10px }
+}
+@media(min-width:550px) {
+    .hero { padding:24px; min-height:176px }
+    .hero>svg { right:2%; width:44% }
+    .hero p svg { display:block }
+    .shelf { grid-template-columns:repeat(auto-fill,minmax(185px,1fr)); gap:16px }
+    .art { height:123px }
+    .product { padding:12px }
+}
+@media(min-width:800px) {
+    nav { width:auto; order:-1; margin-right:auto }
+    nav button { flex:auto; padding-inline:14px }
+    .brand { order:-2 }
+}
+@media(min-width:960px) {
+    .layout { grid-template-columns:minmax(0,1fr) 350px; gap:26px; padding:0 }
+    .layout>.stack { gap:17px }
+    #summary { display:block; position:sticky; top:16px; padding:3px }
+    #shop:has(#bar:not([hidden])) { grid-template-rows:auto; min-height:0 }
+    main:has(#shop:not([hidden]) #bar:not([hidden])) { padding-bottom:32px }
+    #summary .panel { padding:20px }
+    #bar { display:none }
+    .shelf { grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px }
+    .product:only-child { max-width:224px }
+    .panel .empty { border:0; box-shadow:none }
+    .hero { padding-inline:30px; min-height:185px }
+    .hero h1 { font-size:2.32rem }
+}

@@ -1,6 +1,7 @@
 """Single-user local HTTPS demonstration, never a deployment server."""
 import base64
 from datetime import timedelta
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -11,11 +12,12 @@ import sys
 import tempfile
 from threading import Thread
 from time import monotonic
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from django.conf import settings
 from django.core.wsgi import get_wsgi_application
 from django.db import connection
+from psycopg.types.json import Jsonb
 
 from .fixture import NOW, fixture_db, insert
 from .partner_fixture import PartnerJourney
@@ -23,6 +25,19 @@ from .packing_fixture import staff
 from .vendor_fixture import Shop
 from .identity import local_enabled
 from .web_config import ORIGIN
+
+
+class DemoServer(WSGIServer):
+    # Windows permits two listeners to bind the same address with SO_REUSEADDR.
+    allow_reuse_address = False
+
+    def server_bind(self):
+        try:
+            super().server_bind()
+        except OSError as error:
+            if error.errno==errno.EADDRINUSE or getattr(error,"winerror",None) in (10013,10048):
+                raise OSError(f"Demo loopback port {self.server_address[1]} already in use or unavailable") from error
+            raise
 
 
 class QuietHandler(WSGIRequestHandler):
@@ -47,6 +62,25 @@ def tls_context(folder):
     return context, base64.b64encode(hashlib.sha256(der).digest()).decode("ascii")
 
 
+def seed_search_smoke(shop):
+    """Same 1,004-offer partner catalogue size and aliases as the independent probe."""
+    with fixture_db() as db:
+        def product(label, names, aliases, price, pack="500 g"):
+            pid = insert(db,"product",label=label,names=Jsonb(names),aliases=aliases)
+            sku = insert(db,"sku",product_id=pid,pack=pack,requires_expiry=False)
+            offer = insert(db,"offer",sku_id=sku,seller_id=shop.seller,unit_paise=price,eligible=True)
+            db.execute("INSERT INTO partner_verified_stock VALUES (%s,5)",(offer,))
+            db.execute("""INSERT INTO vendor_availability_event
+                (offer_id,seller_id,version,quantity,grant_id,actor_id,command_key,reported_at)
+                VALUES (%s,%s,1,5,%s,%s,%s,%s)""",(offer,shop.seller,shop.grant,shop.actor,str(offer),NOW))
+
+        product("Soap",{"gu":"સાબુ","hi":"साबुन"},["sabun","nahvanu"],3500,"100 g")
+        product("Basmati Rice",{"gu":"બાસમતી ચોખા","hi":"बासमती चावल"},[],4000,"1 kg")
+        product("Toor Dal",{"gu":"તુવેર દાળ","hi":"अरहर दाल"},[],3000)
+        for n in range(1,1001):
+            product(f"Item {n}",{"gu":f"વસ્તુ {n}","hi":f"वस्तु {n}"},[f"alias-{n}",f"guj-{n}"],2500+n%50*100)
+
+
 def main():
     if not settings.ODE_BROWSER_DEMO or not local_enabled() or settings.M1_ALLOW_SYNTHETIC_ACTOR:
         raise SystemExit("This server requires the disposable browser runner.")
@@ -59,6 +93,8 @@ def main():
             (offer_id,seller_id,version,quantity,grant_id,actor_id,command_key,reported_at)
             VALUES (%s,%s,1,1,%s,%s,'browser-seed',%s)""",(shop.offer,shop.seller,shop.grant,shop.actor,NOW))
     two_shops = "--two-shops" in sys.argv
+    if "--smoke" in sys.argv and not two_shops:
+        seed_search_smoke(shop)
     if two_shops:
         second = Shop(label="Fixture shop B",sku=shop.sku,price=11000)
         with fixture_db() as db:
@@ -95,7 +131,7 @@ def main():
 
     with tempfile.TemporaryDirectory(dir=".tmp") as tmp:
         context, pin = tls_context(Path(tmp))
-        with make_server("127.0.0.1", 8765, wrapped, handler_class=QuietHandler) as server:
+        with make_server("127.0.0.1", 8765, wrapped, server_class=DemoServer, handler_class=QuietHandler) as server:
             server.socket = context.wrap_socket(server.socket, server_side=True)
             print(f"Fictional OTP browser demo: {ORIGIN}/ (Ctrl+C to stop)", flush=True)
             if "--smoke" not in sys.argv:

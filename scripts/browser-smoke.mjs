@@ -64,42 +64,168 @@ try {
         if (result.exceptionDetails) throw Error("Page action failed");
         return result.result.value;
     };
-    await send("Page.navigate",{url:"https://127.0.0.1:8765/"},sessionId);
+    const navigation=await send("Page.navigate",{url:"https://127.0.0.1:8765/"},sessionId);
+    if (navigation.errorText) throw Error(navigation.errorText);
     const step = async expected => waitFor(async () => {
         // A handled cart conflict stays visible until the next action finishes.
         const value = await evaluate("!document.querySelector('main')?.inert && document.querySelector('#status')?.dataset.step");
         if (value === "error") throw Error("Demo failed before " + expected);
         return value === expected;
     },expected);
-    await step("ready");
-    for (const [button,expected] of [["send","sent"],["verify","verified"],["browse","browsed"],["quote","quoted"],
-                                     ["submit","ordered"],["retry","replayed"],["refresh","tracked"],["logout","logged-out"]]) {
-        if (button === "browse") await evaluate("document.querySelector('#source').value=" + JSON.stringify(source));
-        if (button === "quote") {
-            await evaluate("document.querySelector('#address').value="+JSON.stringify("Fictional lane "+(lane || "A"))+
-                "; document.querySelector('#contact').value='Knock twice'; document.querySelector('#landmark').value='Fixture well';"+
-                (offer ? "document.querySelector('#offer').value="+JSON.stringify(offer)+";" : "")+" true");
+    const click = async selector => {
+        if (!await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});
+            if(!node?.offsetWidth || node.disabled || node.closest("[inert]")) return false;
+            node.click(); return true;})()`)) throw Error("Inactive control "+selector);
+    };
+    const add = async (id,edit="add") => {
+        await click("#products "+(id?'[data-offer="'+id+'"]':"."+sourceClass)+' [data-edit="'+edit+'"]');
+        await step("edited");
+    };
+    const sourceClass=source==="partner"?"partner":"own";
+    async function search(query) {
+        await evaluate(`$("query").value=${JSON.stringify(query)}; $("search-form").requestSubmit(); true`);
+        await step("browsed");
+    }
+    async function searchSmoke() {
+        const count=async expected=>{
+            if (!await evaluate(`(() => {
+                const requests=performance.getEntriesByType("resource").map(r=>new URL(r.name))
+                    .filter(url=>url.pathname==="/v1/catalogue");
+                performance.clearResourceTimings();
+                return requests.length===${expected} && requests.every(url=>url.searchParams.get("limit")==="50");
+            })()`)) throw Error("Unexpected catalogue page count; expected "+expected);
+        };
+        await count(2);
+        await evaluate('$("language").value="gu"; $("language").onchange(); true');
+        await step("browsed");
+        await count(2);
+        if (!await evaluate('document.querySelectorAll(".partner .product").length===50')) throw Error("Unbounded catalogue");
+        await click("#load-more");
+        await step("browsed");
+        await count(1);
+        if (!await evaluate('new Set(catalogue.filter(i=>i.source==="partner").map(i=>i.offerId)).size===100'))
+            throw Error("Cursor did not append unique results");
+        await click('[data-source="partner"]');
+        await step("browsed");
+        await count(1);
+        for (const query of ["sabun","soap","સાબુ"]) {
+            await search(query);
+            await count(1);
+            if (!await evaluate(`(async()=>{
+                const params=new URLSearchParams({siteId,source:"partner",lang:"gu",q:${JSON.stringify(query)},limit:50});
+                const result=await api("/v1/catalogue?"+params);
+                return result.items.length===1 && catalogue.length===1 && catalogue[0].offerId===result.items[0].offerId
+                    && document.querySelector(".product h3").textContent==="સાબુ";
+            })()`)) throw Error("Alias search did not match server");
+            await count(1);
         }
-        if (button === "quote" && extra) {
-            for (const [id,qty] of [[offer,2],[extra,1]]) {
-                await evaluate("document.querySelector('#offer').value="+JSON.stringify(id)+
-                    "; document.querySelector('#qty').value="+qty+"; document.querySelector('#add-line').click()");
-                await waitFor(() => evaluate("!document.querySelector('main').inert"),"cart edit");
-            }
-            // Before the first shop's goods are claimed, both sellers are browsable.
-            if (Number(amount) === 20000) {
-                const before = await evaluate("document.querySelector('#cart-lines').textContent");
+        await evaluate(`(() => {
+            const original=window.fetch;
+            window.fetch=async (...args)=>{
+                const response=await original(...args);
+                if (String(args[0]).includes("q=Rice")) await new Promise(resolve=>window.releaseQuery=resolve);
+                return response;
+            };
+            $("query").value="Rice"; $("query").oninput();
+        })()`);
+        await waitFor(()=>evaluate("!!window.releaseQuery"),"delayed search");
+        await search("Item 999");
+        await evaluate("releaseQuery()");
+        await delay(100);
+        if (!await evaluate('catalogue.length===1 && catalogue[0].name==="વસ્તુ 999"')) throw Error("Stale search won");
+        await evaluate('$("language").value="en"; $("language").onchange(); true');
+        await step("browsed");
+        await click("#clear-search");
+        await step("browsed");
+        await click('[data-source="all"]');
+        await step("browsed");
+        console.log("PASS 1,004 partner offers: initial 2, language 2, more 1, filtered search 1; Gujarati aliases and stale read");
+    }
+    async function rejectedCheckout(recovering) {
+        await evaluate(`window.beforeDenial=JSON.stringify([key,quote.quoteId,quote.cartVersion,cart?.cartId,sessionStorage.getItem(pendingKey)]);
+            csrf="x".repeat(64);true`);
+        await click(recovering?"#recover":"#submit");
+        await step("rejected");
+        if (!await evaluate(`csrf!=="x".repeat(64) && beforeDenial===JSON.stringify(
+            [key,quote.quoteId,quote.cartVersion,cart?.cartId,sessionStorage.getItem(pendingKey)]) &&
+            (${recovering} ? page==="pending" && !!sessionStorage.getItem(pendingKey) && !$("reload-pending").hidden :
+            page==="review" && !!cart && !$("submit").disabled && !$("navigation").hidden && !sessionStorage.getItem(pendingKey))`))
+            throw Error("CSRF rejection changed checkout intent or prevented recovery");
+        await evaluate(`(() => {
+            const original=window.fetch;
+            window.fetch=async (...args)=>{
+                if (args[0]!=="/v1/orders") return original(...args);
+                window.fetch=original;
+                return Response.json({error:"origin_denied"},{status:403});
+            };
+        })()`);
+        await click(recovering?"#recover":"#submit");
+        await step("rejected");
+        if (!await evaluate(`beforeDenial===JSON.stringify([key,quote.quoteId,quote.cartVersion,cart?.cartId,
+            sessionStorage.getItem(pendingKey)]) && page==="${recovering?"pending":"review"}"`))
+            throw Error("Origin denial lost checkout state");
+    }
+    await step("ready");
+    await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
+    for (const [button,expected] of [["send","sent"],["verify","verified"],["browse","browsed"],["quote","quoted"],
+                                     ["submit","ordered"],["retry","replayed"],["refresh","tracked"],["logout","ready"]]) {
+        if (button==="quote") {
+            if (!worker && source==="partner") await search("Fixture partner pack");
+            await add(offer);
+            if (!worker && source==="godown") {
+                const original=await evaluate("cart.cartId");
+                await search("sabun");
+                // Both the godown fixture and the partner Soap have the sabun alias.
+                if (!await evaluate('catalogue.length===2 && new Set(catalogue.map(i=>i.source)).size===2 && packs()===1'))
+                    throw Error("Search omitted a matching seller");
+                await search("Item 999");
+                if (!await evaluate('packs()===1 && catalogue.length===1 && catalogue[0].source==="partner" && $("cart-lines").querySelector(".line").dataset.offer===cart.items[0].offerId'))
+                    throw Error("Searching across sources lost the selected item");
+                await send("Page.reload",{},sessionId);
+                await waitFor(()=>evaluate("document.querySelector('#resume-cart')?.offsetWidth && !main.inert"),"saved cart");
+                // Simulate terms changing between preview and resume; a stale preview must not enable quoting.
                 await evaluate(`(() => {
-                    const select = document.querySelector("#offer");
-                    select.value = [...select.options].find(o => !${JSON.stringify([offer,extra])}.includes(o.value)).value;
-                    document.querySelector("#add-line").click();
+                    const originalFetch=window.fetch;
+                    window.fetch=async (...args)=>{
+                        const response=await originalFetch(...args);
+                        if (!String(args[0]).startsWith("/v1/carts/")) return response;
+                        window.fetch=originalFetch;
+                        const changed=await response.json();
+                        changed.items[0].warnings=["terms_changed"];
+                        changed.estimate={};
+                        return Response.json(changed);
+                    };
                 })()`);
-                await waitFor(() => evaluate("!document.querySelector('main').inert"),"mixed seller rejection");
-                if (!await evaluate("document.querySelector('#status').textContent.includes('same seller') && " +
-                    "document.querySelector('#cart-lines').textContent===" + JSON.stringify(before)))
-                    throw Error("Mixed-seller edit did not preserve the original cart");
-                await evaluate("document.querySelector('#offer').value=" + JSON.stringify(extra));
+                await click("#resume-cart");
+                await step("resumed");
+                if (!await evaluate('!quote && !$("cart-lines").querySelector("[data-action=quote]") && $("cart-lines").textContent.includes(t("terms_changed"))'))
+                    throw Error("Changed terms restored as current");
+                await send("Page.reload",{},sessionId);
+                await waitFor(()=>evaluate("document.querySelector('#resume-cart')?.offsetWidth && !main.inert"),"fresh cart");
+                await click("#resume-cart");
+                await step("resumed");
+                if (!await evaluate(`cart.cartId===${JSON.stringify(original)} && packs()===1 && !quote && !key &&
+                    !$("basket").hidden && !sessionStorage.length`)) throw Error("Cart not resumed safely");
+                await click('[data-page="shop"]');
+                await step("browsed");
+                await evaluate('$("remember").checked=true');
             }
+            if (extra) {
+                await add(offer,"plus");
+                await add(extra);
+                if (Number(amount)===20000) {
+                    const before=await evaluate("document.querySelector('#cart-lines').textContent");
+                    await click('#products .own [data-edit=add]');
+                    await click("dialog[open] #cancel");
+                    await waitFor(()=>evaluate("!document.querySelector('main').inert"),"keep cart");
+                    if (!await evaluate("document.querySelector('#cart-lines').textContent==="+JSON.stringify(before)))
+                        throw Error("Seller switch lost the original cart");
+                }
+            }
+            await click("#view-cart");
+            await click("#cart-lines [data-action=quote]");
+            await evaluate("document.querySelector('#address').value="+JSON.stringify("Fictional lane "+(lane || "A"))+
+                ";document.querySelector('#contact').value='Knock twice';document.querySelector('#landmark').value='Fixture well';true");
         }
         if (button === "verify") {
             await evaluate("document.querySelector('#code').value=document.querySelector('#mailbox').textContent; true");
@@ -107,14 +233,21 @@ try {
         if (source==="godown" && button==="submit") {
             await evaluate("quote.cartVersion++; document.querySelector('#submit').click()");
             await step("refresh-required");
-            if (!await evaluate("!sessionStorage.getItem('ode.pendingCheckout') && document.querySelector('#bill').textContent==='No quote' && !document.querySelector('#cart-lines').textContent"))
+            if (!await evaluate("!sessionStorage.getItem('ode.pendingCheckout') && !document.querySelector('#bill').textContent && !cart && !quote && document.querySelector('#submit').disabled"))
                 throw Error("Definitive rejection retained stale checkout");
-            await evaluate("document.querySelector('#browse').click()");
+            await click("#browse");
             await step("browsed");
-            await evaluate("document.querySelector('#saved-address').selectedIndex=1; document.querySelector('#saved-address').onchange();document.querySelector('#quote').click()");
+            await add();
+            await click("#view-cart");
+            await click("#cart-lines [data-action=quote]");
+            await step("quoted");
+            await click("#bill button");
+            await evaluate("document.querySelector('#saved-address').selectedIndex=1;document.querySelector('#saved-address').onchange();true");
+            await click("#use-address");
             await step("quoted");
             if (!await evaluate("(async()=>{const r=await fetch('/v1/addresses');return (await r.json()).addresses[0].version===1;})()"))
                 throw Error("Unchanged saved address was rewritten");
+            await rejectedCheckout(false);
         }
         if (source === "partner" && button === "submit") {
             // Drop only the acknowledgement, after the authoritative server has committed the order.
@@ -133,13 +266,27 @@ try {
             await waitFor(() => evaluate("document.querySelector('#status').dataset.step === 'error'"),"lost response");
             await send("Page.reload",{},sessionId);
             await waitFor(() => evaluate("document.querySelector('#status')?.dataset.step === 'recover'"),"pending checkout");
-            if (!await evaluate(`["source","browse","destination","qty","quote","retry"].every(id => document.getElementById(id).disabled)
-                && !document.querySelector("#submit").disabled && document.querySelector("#submit").textContent==="Recover submitted order"`))
+            if (!await evaluate(`["shop","navigation","address-page","basket","review"].every(id=>document.getElementById(id).hidden)
+                && document.querySelector("#submit").disabled && !document.querySelector("#recover").disabled
+                && document.querySelector("#recover").textContent==="Recover submitted order"`))
                 throw Error("Unresolved checkout allowed shopping or lost recovery");
+            await rejectedCheckout(true);
+            await click("#reload-pending");
+            await waitFor(()=>evaluate("document.querySelector('#status')?.dataset.step==='recover'"),"recover after denial");
         }
-        await evaluate("document.getElementById(" + JSON.stringify(button) + ").click()");
+        const replay=button==="submit" && source==="partner";
+        if (button==="submit") await evaluate(`(()=>{
+            const original=window.fetch;
+            window.checkoutStatus=0;
+            window.fetch=async(...args)=>{
+                const result=await original(...args);
+                if(args[0]==="/v1/orders") window.checkoutStatus=result.status;
+                return result;
+            };
+        })()`);
+        await click(replay?"#recover":button==="quote"?"#use-address":"#"+button);
         await step(expected);
-        if (expected === "verified" || expected === "logged-out") {
+        if (expected==="verified" || button==="logout") {
             // document.cookie cannot tell deletion from a surviving HttpOnly
             // cookie. Check only its name; never read/log credential values.
             const {cookies} = await send("Network.getCookies",{urls:["https://127.0.0.1:8765/"]},sessionId);
@@ -150,6 +297,7 @@ try {
             await evaluate("sessionStorage.setItem('ode.pendingCheckout',JSON.stringify({checkoutScope:'previous-customer',key:'fixture-old'}))");
             await send("Page.reload",{},sessionId);
             await waitFor(()=>evaluate("document.querySelector('#status')?.dataset.step==='verified' && !sessionStorage.getItem('ode.pendingCheckout')"),"foreign recovery discarded");
+            if (source==="godown") await searchSmoke();
             if (source==="godown") await evaluate("document.querySelector('#remember').checked=true");
             for (const token of [null, "x".repeat(64)]) {
                 const denied = await evaluate(`(async () => {
@@ -165,33 +313,35 @@ try {
             console.log("PASS missing/invalid CSRF; browser session remains active");
         }
         if (expected === "ordered") {
-            const code = source === "partner" ? "200" : "201";
-            if (!await evaluate("document.querySelector('#status').textContent.startsWith(" + JSON.stringify(code) + ")"))
+            if (!await evaluate("window.checkoutStatus==="+(source==="partner"?200:201)))
                 throw Error("Unexpected create/recover result");
-            if (!await evaluate(`!sessionStorage.getItem("ode.pendingCheckout") &&
-                document.querySelector("#submit").textContent==="Place order" && !document.querySelector("#cart-lines").textContent &&
-                ["source","browse","destination","qty","retry"].every(id => !document.getElementById(id).disabled) &&
-                ["submit","quote","add-line","reset-cart"].every(id => document.getElementById(id).disabled)`))
+            if (!await evaluate(`!sessionStorage.getItem("ode.pendingCheckout") && !cart &&
+                !document.querySelector("#retry").disabled && !document.querySelector("#navigation").hidden &&
+                document.querySelector("#submit").disabled && document.querySelector("#review").hidden`))
                 throw Error("Confirmed checkout retained stale submit or disabled shopping");
             if (source === "partner") console.log("PASS recovered committed partner order after lost reply and reload");
         }
         if (await evaluate("document.cookie.includes('ode_customer')")) throw Error("Session readable by page script");
         if (source === "partner" && expected === "quoted" &&
-            !await evaluate(JSON.stringify(["Fixture shop", "₹"+(Number(amount || 9500)/100).toFixed(2),"12 min"])+
+            !await evaluate(JSON.stringify(["Fixture shop", "₹"+(Number(amount || 9500)/100).toString(),"12 min"])+
                 ".every(s => document.querySelector('#bill').textContent.includes(s))"))
             throw Error("Partner quote lost seller, total or preparation estimate");
-        if (expected === "tracked" && !await evaluate("document.querySelector('#tracking').textContent.includes(" +
-            JSON.stringify(source === "partner" ? "pending" : "received") + ") && document.querySelector('#proof').disabled"))
+        if (expected === "tracked" && !await evaluate("document.querySelector('#tracking').textContent.toLowerCase().includes(" +
+            JSON.stringify(source === "partner" ? "awaiting shop" : "received") + ") && document.querySelector('#proof').disabled"))
             throw Error("Unexpected customer tracking state");
         if (!worker && source === "partner" && expected === "tracked") {
-            await evaluate(`document.querySelector("#source").value="partner";
-                document.querySelector("#source").onchange(); document.querySelector("#browse").click()`);
+            await click('[data-page="shop"]');
             await step("browsed");
+            await search("Fixture partner pack");
+            await add();
+            await click("#view-cart");
+            await click("#cart-lines [data-action=quote]");
             await evaluate(`document.querySelector("#address").value="Fictional new lane";
-                document.querySelector("#contact").value="Knock"; document.querySelector("#quote").click()`);
+                document.querySelector("#contact").value="Knock";true`);
+            await click("#use-address");
             await step("quoted");
             if (!await evaluate(`document.querySelector("#retry").disabled && !document.querySelector("#submit").disabled
-                && document.querySelector("#submit").textContent==="Place order" && !sessionStorage.getItem("ode.pendingCheckout")`))
+                && document.querySelector("#submit").textContent.startsWith("Place demo order") && !sessionStorage.getItem("ode.pendingCheckout")`))
                 throw Error("Replacement quote reused the earlier checkout controls");
         }
         if (worker && expected === "tracked") {
@@ -207,7 +357,7 @@ try {
             if ((await worker.next()).value !== "delivered") throw Error("COD not acknowledged");
             await evaluate("document.querySelector('#refresh').click()");
             await step("tracked");
-            if (!await evaluate("document.querySelector('#tracking').textContent.includes('delivered') && document.querySelector('#tracking').textContent.includes('collected')"))
+            if (!await evaluate("document.querySelector('#tracking').textContent.toLowerCase().includes('delivered') && document.querySelector('#tracking').textContent.toLowerCase().includes('collected')"))
                 throw Error("Browser did not see completed order");
             console.log("PASS same browser order delivered and reconciled:",amount,"paise");
         }

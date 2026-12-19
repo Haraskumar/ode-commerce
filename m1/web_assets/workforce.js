@@ -1,30 +1,18 @@
 "use strict";
-const $ = id => document.getElementById(id);
-const view = $("view"), notice = $("message"), dialog = $("confirmation");
+const view = $("view"), notice = $("message");
+const sectionsIcons = {requests:"list",inventory:"box",board:"list",exceptions:"alert",followup:"clock",
+    managerCash:"cash",riderCash:"cash",tasks:"box",security:"shield",refresh:"refresh",logout:"logout"};
+let selectedOrder, focusAfter, loginMode, signedInName;
 const auth = "/v1/workforce/", staff = "/v1/staff/", vendor = "/v1/vendor/";
 const tasks = staff+"delivery/tasks", orders = staff+"delivery/orders";
-let lang = "en", session, tab, busy = false, retry, idleTimer, refreshTimer, epoch = 0;
-const t = key => words[key]?.[lang==="gu" ? 1 : lang==="hi" ? 2 : 0] || key;
-const money = paise => new Intl.NumberFormat(lang+"-IN",{style:"currency",currency:"INR"}).format(paise/100);
-const time = value => new Date(value).toLocaleTimeString(lang+"-IN",{timeZone:"Asia/Kolkata",hour:"numeric",minute:"2-digit"});
-const short = id => id.slice(-8).toUpperCase();
-function el(tag, text="", cls="") {
-    const node = document.createElement(tag);
-    node.textContent = text;
-    if (cls) node.className = cls;
-    return node;
-}
-function group(cls,...children) {
-    const node = el("div","",cls);
-    node.append(...children);
-    return node;
-}
+let session, csrf, tab, busy = false, retry, idleTimer, refreshTimer, epoch = 0;
 function status(message="",error=false) {
     notice.className = error ? "error" : "";
     notice.textContent = message;
 }
 function button(id,fn,cls="") {
     const node = el("button",t(id),cls);
+    if (sectionsIcons[id]) node.prepend(icon(sectionsIcons[id]));
     node.type = "button";
     node.dataset.action = id;
     node.onclick = () => run(fn);
@@ -52,34 +40,27 @@ function select(box,key,values) {
     box.append(label);
     return input;
 }
-function confirmAction(action,info) {
-    $("confirm-title").textContent = t(action);
-    $("confirm-info").textContent = info;
-    $("cancel").textContent = t("cancel");
-    $("confirm").textContent = t("confirm");
-    dialog.returnValue = "";
-    return new Promise(resolve => {
-        dialog.onclose = () => resolve(dialog.returnValue==="ok");
-        dialog.showModal();
-    });
-}
 async function request(path,data,method="POST",key) {
     const options = {credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:AbortSignal.timeout(16000)};
     if (data!==undefined) {
-        const token = (await request(auth+"csrf")).csrfToken;
+        csrf ??= (await request(auth+"csrf")).csrfToken;
         options.method = method;
-        options.headers = {"Content-Type":"application/json","X-CSRFToken":token};
+        options.headers = {"Content-Type":"application/json","X-CSRFToken":csrf};
         if (key) options.headers["Idempotency-Key"] = key;
         options.body = JSON.stringify(data);
     }
     const response = await fetch(path,options);
     const result = await response.json();
+    // Authentication can rotate the cookie. Never auto-replay a rejected or uncertain write.
+    if ((data!==undefined && path.startsWith(auth)) || result.error==="csrf_denied") csrf=null;
     if (!response.ok) throw Object.assign(new Error(),{status:response.status,reason:result.error,onHold:result.onHold});
     return result;
 }
 function forget() {
     epoch++;
-    session = tab = retry = null;
+    session = csrf = tab = retry = selectedOrder = signedInName = null;
+    $("identity").replaceChildren();
+    $("exit").replaceChildren();
     clearTimeout(idleTimer);
     clearTimeout(refreshTimer);
     if (dialog.open) dialog.close();
@@ -94,7 +75,8 @@ async function run(fn) {
     if (busy) return;
     busy = true;
     const before = epoch;
-    view.inert = true;
+    focusAfter = document.activeElement;
+    view.inert = $("exit").inert = true;
     $("language").disabled = true;
     status(t("working"));
     try {
@@ -107,22 +89,29 @@ async function run(fn) {
             forget(); signIn(); status(t("expired"),true);
         } else if (retry && (!err.status || err.status>=500)) {
             status(t("uncertain"),true);
-            view.replaceChildren(group("actions",button("retry",retry),button("check",async()=>{
-                retry=null; await load();
+            view.replaceChildren(el("p",retry.info,"note"),group("actions",button("retry",retry.send),button("check",async()=>{
+                retry=null; await start();
             },"light")));
         } else {
             retry = null;
             const message = err.onHold ? "held" : err.reason==="invalid_password" ? "weak" :
                 err.status===401 ? "invalid" : err.status===429 ? "limit" : err.status===403 ? "denied" :
+                Object.hasOwn(words,err.reason) ? err.reason :
                 err.status===409 || err.status===404 ? "stale" : err.status===400 ? "checkFields" :
                 err.reason==="factor_unavailable" ? "keyError" : err.message || "network";
             if (session && [403,404,409].includes(err.status)) {
-                try { await load(); } catch { view.replaceChildren(button("refresh",load)); }
+                view.replaceChildren();
+                try { await start(); } catch { view.replaceChildren(button("refresh",start)); }
+            } else if ((!err.status || err.status>=500) && (session || !view.childElementCount)) {
+                view.replaceChildren(button("refresh",start));
             }
             status(t(words[message] ? message : "network"),true);
         }
     } finally {
-        busy = false; view.inert = false;
+        busy = false; view.inert = $("exit").inert = false;
+        if (focusAfter?.tagName==="H1" || focusAfter?.tagName==="H2") focusHeading(focusAfter);
+        else if (focusAfter?.isConnected) focusAfter.focus({preventScroll:true});
+        if (notice.classList.contains("error")) notice.scrollIntoView({block:"nearest"});
         // Language changes rebuild the screen. Do not discard a one-time setup key or pending retry.
         $("language").disabled = Boolean(view.querySelector("output") || retry);
         if (before!==epoch && !session && !view.childElementCount) signIn();
@@ -130,9 +119,14 @@ async function run(fn) {
 }
 function signIn(mode="login",setup=null) {
     clearTimeout(refreshTimer);
-    const form = el("form","","card");
+    loginMode=mode;
+    $("identity").replaceChildren();
+    $("exit").replaceChildren();
+    const form = el("form","","card stack");
     form.autocomplete="off";
-    form.append(el("p",t("brand"),"kicker"),el("h1",t(mode)));
+    if (!setup) form.append(languageChoices());
+    form.append(group("inline",group("pict",icon("shield")),
+        group("",el("p",t("brand"),"kicker"),el("h1",t(mode)))));
     const confirm = mode.startsWith("confirm");
     if (setup) {
         form.append(el("p",t("setup")),el("output",setup.setupKey),el("p",t("setupHelp"),"minor"));
@@ -156,6 +150,7 @@ function signIn(mode="login",setup=null) {
             if (data.loginName) {data.login=data.loginName.trim(); delete data.loginName;}
             for (const input of form.querySelectorAll("input[type=password]")) input.value="";
             const result = await request(auth+mode,data);
+            if (data.login) signedInName=data.login.toLowerCase();
             if (result.confirmationRequired) {
                 signIn(mode==="activate"?"confirm":"confirm-migration",result);
                 return;
@@ -165,13 +160,22 @@ function signIn(mode="login",setup=null) {
         });
     };
     view.replaceChildren(form);
+    focusAfter=form.querySelector("h1");
 }
 async function logout(all=false) {
     await request(auth+(all?"logout-all":"logout"),{});
     forget(); signIn();
 }
 async function start() {
-    try { session = await request(auth+"session"); }
+    const previous=session?.principalId;
+    try {
+        csrf ??= (await request(auth+"csrf")).csrfToken;
+        const current=await request(auth+"session");
+        if (previous && previous!==current.principalId) {
+            forget(); signIn(); status(t("expired"),true); return;
+        }
+        session=current;
+    }
     catch (err) {
         if (err.status!==401) throw err;
         forget(); signIn(); return;
@@ -180,22 +184,62 @@ async function start() {
     await load();
 }
 function security(box) {
-    box.append(el("p",t("securityHelp")));
-    const password = field(box,"password","password"), code = field(box,"code","password");
-    const change = async (op,extra={}) => {
-        const data = {password:password.value,code:code.value,...extra};
-        password.value=code.value="";
-        const result = await request(auth+op,data);
-        if (!result.setupKey) {forget();signIn();return;}
-        signIn("confirm-replacement",result);
-    };
-    box.append(group("actions",button("replace-factor",()=>change("replace-factor"))));
-    const next = field(box,"newPassword","password");
-    box.append(group("actions",button("change-password",async()=>{
-        if (await confirmAction("change-password",t("revokeAll"))) {
-            const newPassword=next.value; next.value=""; await change("change-password",{newPassword});
+    for (const op of ["replace-factor","change-password","logout-all"]) {
+        const card=el("article","","panel"), form=el("form","","stack");
+        form.autocomplete="off";
+        card.append(el("h2",t(op)),form);
+        box.append(card);
+        const submit=el("button",t(op),op==="logout-all"?"danger":"");
+        submit.dataset.action=op;
+        if (op==="logout-all") {
+            form.append(el("p",t("revokeAll")),submit);
+            form.onsubmit=event=>{
+                event.preventDefault();
+                run(async()=>{if (await confirmAction(op,t("revokeAll"))) await logout(true);});
+            };
+            continue;
         }
-    },"light"),button("logout-all",()=>logout(true),"danger")));
+        form.append(el("p",t("securityHelp")));
+        const password=field(form,"password","password");
+        password.maxLength=128;
+        const code=field(form,"code","password");
+        let next, repeat;
+        if (op==="change-password") {
+            next=field(form,"newPassword","password");
+            form.append(el("p",t("passwordHelp"),"minor"));
+            repeat=field(form,"confirmPassword","password");
+            next.minLength=repeat.minLength=15;
+            next.maxLength=repeat.maxLength=128;
+        }
+        form.append(submit);
+        form.onsubmit=event=>{
+            event.preventDefault();
+            if (!form.reportValidity()) return;
+            const validLength=value=>value.trim() && [...value].length>=15 && [...value].length<=128 && !value.includes("\0");
+            if (!validLength(password.value)) {
+                status(t("passwordHelp"),true); password.focus(); return;
+            }
+            if (next) {
+                const value=next.value;
+                if (!validLength(value) || /^\p{Number}+$/u.test(value) || value===password.value ||
+                    (signedInName && value.toLowerCase().includes(signedInName))) {
+                    status(t("passwordHelp"),true); next.focus(); return;
+                }
+                if (value!==repeat.value) {
+                    status(t("mismatch"),true); repeat.focus(); return;
+                }
+            }
+            run(async()=>{
+                if (next && !await confirmAction(op,t("revokeAll"))) return;
+                const data={password:password.value,code:code.value};
+                if (next) data.newPassword=next.value;
+                password.value=code.value="";
+                const result=await request(auth+op,data);
+                if (result.setupKey) signIn("confirm-replacement",result);
+                else {forget(); signIn();}
+            });
+        };
+    }
 }
 async function pages(path,fieldName) {
     let next = null, values = [];
@@ -206,22 +250,28 @@ async function pages(path,fieldName) {
     } while(next);
     return values;
 }
-async function command(action,info,path,body,method="POST") {
-    if (!await confirmAction(action,info)) return;
+async function command(action,info,path,body,method="POST",onConfirm) {
+    const generation=epoch;
+    if (!await confirmAction(action,info) || generation!==epoch || !session) return;
+    onConfirm?.();
     const key = crypto.randomUUID(), principal = session.principalId;
-    retry = async()=>{
-        if ((await request(auth+"session")).principalId!==principal) throw Object.assign(new Error(),{status:401});
-        await request(path,body,method,key);
+    async function send(replay=false) {
+        const attempt=epoch;
+        if (replay && (await request(auth+"session")).principalId!==principal) throw Object.assign(new Error(),{status:401});
+        if (!session || session.principalId!==principal || attempt!==epoch) return;
+        const result=await request(path,body,method,key);
         retry=null;
+        if (!session || attempt!==epoch) return;
         await load();
-        status(t("recorded"));
-    };
-    await retry();
+        status(t(result.result==="delivered" ? "delivered" : "recorded"));
+    }
+    retry={info,send:()=>send(true)};
+    await send();
 }
 function card(box,id,state) {
     const item = el("article");
     item.dataset.order=id;
-    item.append(group("row",el("h2","#"+short(id)),el("span",t(state),"tag")));
+    item.append(group("row ref",el("h2","#"+short(id)),badge(state)));
     box.append(item);
     return item;
 }
@@ -229,15 +279,27 @@ const lines = item => item.items || [item];
 const manifest = item => lines(item).map(({offerId,quantity})=>({offerId,quantity}));
 function goods(box,item,check=false) {
     const list=el("ul"), checks=[];
+    if (check) box.append(el("p",t("verifyItems"),"minor"));
     for (const line of lines(item)) {
-        const row=el("li"), label = el(check?"label":"div",line.quantity+" × "+line.name+" · "+line.pack,check?"check":"");
+        const row=el("li"), label=el(check?"label":"div","",check?"check":"inline");
         if (check) {
-            const tick=el("input");tick.type="checkbox";label.prepend(tick);checks.push(tick);
+            const tick=el("input");
+            tick.type="checkbox";
+            label.append(tick);
+            checks.push(tick);
         }
-        row.append(label); list.append(row);
+        label.append(group("pict",icon("box")),group("description",el("b",line.quantity+" × "+line.name),el("small",line.pack)));
+        if (line.unitPaise!=null) label.append(el("strong",money(line.unitPaise)+" "+t("each")));
+        row.append(label);
+        list.append(row);
     }
     box.append(list);
-    return () => { if (checks.some(c=>!c.checked)) throw new Error("verifyItems"); };
+    return submit=>{
+        const change=()=>submit.disabled=checks.some(input=>!input.checked);
+        for (const input of checks) input.onchange=change;
+        change();
+        box.append(group("actions",submit));
+    };
 }
 function quantity(input) {
     if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) throw new Error("checkFields");
@@ -254,9 +316,10 @@ function amount(box,key,paise) {
 }
 async function inventory(box) {
     for (const o of await pages(vendor+"offers","offers")) {
-        const item=el("article");
+        const item=el("article","","stock");
         item.dataset.offer=o.offerId;
-        item.append(el("p",o.seller,"kicker"),el("h2",o.name+" · "+o.pack),el("p",money(o.unitPaise)));
+        item.append(el("p",o.seller,"kicker"),group("inline",group("pict",icon("box")),
+            group("description",el("h2",o.name),el("small",o.pack)),el("strong",money(o.unitPaise))));
         const input=field(item,"units","number",o.indicativeQuantity??"");
         item.append(group("actions",button("report",()=>{
             const units=quantity(input);
@@ -267,56 +330,104 @@ async function inventory(box) {
     }
 }
 async function vendorOrders(box,exceptions=false) {
-    for (const o of await pages(exceptions?staff+"partner-exceptions":vendor+"requests","requests")) {
+    const entries=await pages(exceptions?staff+"partner-exceptions":vendor+"requests","requests");
+    const priority=entry=>({pending:0,accepted:1,ready:2}[entry.partnerState]??3);
+    entries.sort((a,b)=>priority(a)-priority(b) || timestamp(a.respondBy)-timestamp(b.respondBy));
+    for (const o of entries) {
         const item=card(box,o.orderId,o.partnerState), path=vendor+"requests/"+o.orderId+"/";
         const ref="#"+short(o.orderId), version={expectedVersion:o.version};
-        item.append(el("p",o.seller,"minor"));
-        if (o.readyEstimate) item.append(el("p",t("readyAt")+" "+time(o.readyEstimate)));
-        if (o.holdDetail) item.append(el("p",t(o.holdDetail)));
-        const verify=goods(item,o,!exceptions && ["accepted","ready"].includes(o.partnerState));
-        if (exceptions) continue;
+        item.append(labelled("store",o.seller));
+        if (o.readyEstimate && ["accepted","ready"].includes(o.partnerState)) item.append(pair("readyAt",time(o.readyEstimate),"minor"));
+        if (o.holdDetail) item.append(el("p",t(o.holdDetail),"note bad"));
+        if (exceptions) { goods(item,o); continue; }
         if (o.partnerState==="pending") {
-            item.append(el("p",t("replyBy")+" "+time(o.respondBy)));
+            item.append(labelled("clock",t("replyBy")+" "+time(o.respondBy),"inline note"));
+            goods(item,o);
             const prep=field(item,"minutes","number");
             prep.min="1";
-            item.append(group("actions",button("accept",()=>{
+            prep.max="1440";
+            const choices=group("actions choices");
+            const update=()=>{
+                for (const n of choices.children) n.setAttribute("aria-pressed",String(n.value===prep.value));
+            };
+            for (const minutes of [5,10,15,20]) {
+                const option=el("button",minutes+" "+t("min"),"outline");
+                option.value=minutes;
+                option.onclick=()=>{prep.value=minutes;prep.setCustomValidity("");update();};
+                choices.append(option);
+            }
+            prep.oninput=update;
+            update();
+            item.append(choices,group("actions",button("accept",()=>{
                 const prepMinutes=quantity(prep);
-                return command("accept",ref+" · "+prepMinutes+" "+t("minutes"),path+"accept",{...version,prepMinutes});
+                return command("accept",ref+" · "+prepMinutes+" "+t("min"),path+"accept",{...version,prepMinutes});
             }),button("decline",()=>command("decline",ref,path+"decline",version),"danger")));
         } else if (o.partnerState==="accepted") {
-            item.append(group("actions",button("pack",()=>{
-                verify();
-                return command("pack",ref+" · "+t("packConfirm"),path+"ready",{...version,items:manifest(o),packedAndChecked:true});
-            })));
+            const checklist=goods(item,o,true);
+            checklist(button("pack",()=>command("pack",ref+" · "+t("packConfirm"),path+"ready",
+                {...version,items:manifest(o),packedAndChecked:true})));
         } else if (o.partnerState==="ready") {
             let collection;
             try {collection=await request(path+"collection");}
             catch(err) {if (err.status!==409) throw err;}
-            if (!collection) {item.append(el("p",t("waitRider")));continue;}
-            const riderId=collection.riderId;
-            item.append(el("p",t("rider")+" · "+short(riderId)));
-            if (collection.handedOver) item.append(el("p",t("waitPickup")));
-            else item.append(group("actions",button("release",()=>{
-                verify();
-                return command("release",ref+" · "+t("rider")+" "+short(riderId),path+"collection",
-                    {expectedVersion:collection.version,riderId,items:manifest(o),handedOver:true});
-            })));
-        }
+            if (collection) item.append(pair("rider",short(collection.riderId)));
+            if (!collection || collection.handedOver) {
+                goods(item,o);
+                item.append(el("p",t(collection?"waitPickup":"waitRider"),"note"));
+                continue;
+            }
+            const riderId=collection.riderId, checklist=goods(item,o,true);
+            checklist(button("release",()=>command("release",ref+" · "+t("rider")+" "+short(riderId),path+"collection",
+                {expectedVersion:collection.version,riderId,items:manifest(o),handedOver:true})));
+        } else goods(item,o);
     }
 }
+function timestamp(value) {
+    const parsed=Date.parse(value);
+    return Number.isFinite(parsed)?parsed:Number.MAX_SAFE_INTEGER;
+}
+function compareOrders(a,b) {
+    const urgency=o=>o.task==="failed"?0:({late:0,declined:0,failed:0,packed:1,ready:1,accepted:2,pending:3}[o.progress]??4);
+    return urgency(a)-urgency(b) || timestamp(a.readyEstimate)-timestamp(b.readyEstimate) || a.orderId.localeCompare(b.orderId);
+}
 async function managerBoard(box) {
-    for (const o of await pages(auth+"board","orders")) {
-        const item=card(box,o.orderId,o.task || o.progress), ref="#"+short(o.orderId);
-        item.append(el("p",o.seller+" · "+t(o.progress)));
-        if (o.readyEstimate) item.append(el("p",t("readyAt")+" "+time(o.readyEstimate),"minor"));
-        if (o.riderId) item.append(el("p",t("rider")+" "+short(o.riderId)));
+    const entries=await pages(auth+"board","orders");
+    entries.sort(compareOrders);
+    if (!entries.length) return;
+    const queue=group("queue"), detail=group("detail");
+    box.append(group("board",queue,detail));
+    function selectOrder(o) {
+        selectedOrder=o.orderId;
+        for (const link of queue.children) link.setAttribute("aria-pressed",String(link.dataset.select===selectedOrder));
+        detail.replaceChildren();
+        const item=card(detail,o.orderId,o.task || o.progress), ref="#"+short(o.orderId);
+        item.append(group("inline",group("pict",icon("store")),group("",el("h3",o.seller),el("small",t(o.progress)))));
+        if (o.readyEstimate) item.append(pair("readyAt",time(o.readyEstimate)));
+        if (o.riderId) item.append(pair("rider",short(o.riderId)));
         if (o.task==="failed") item.append(reattempt(o));
         if (o.riders.length) {
-            const choice=select(item,"rider",o.riders.map(id=>[id,t("rider")+" "+short(id)]));
-            item.append(group("actions",button("assign",()=>command("assign",ref+" · "+t("rider")+" "+short(choice.value),
-                orders+"/"+o.orderId+"/assign",{expectedVersion:o.version,riderId:choice.value}))));
-        } else if (o.assignable && !o.riderId) item.append(el("p",t("noRider")));
+            const choice=select(item,"rider",[["",t("chooseRider")],...o.riders.map(id=>[id,t("rider")+" "+short(id)])]);
+            const action=o.riderId?"reassign":"assign";
+            const assign=button(action,()=>command(action,ref+" · "+t("rider")+" "+short(choice.value),
+                orders+"/"+o.orderId+"/assign",{expectedVersion:o.version,riderId:choice.value}),o.task==="failed"?"light":"");
+            assign.disabled=true;
+            choice.onchange=()=>assign.disabled=!choice.value;
+            item.append(group("actions",assign));
+        } else if (o.assignable && !o.riderId) item.append(el("p",t("noRider"),"note"));
+        else if (!o.assignable && o.task==="assigned") item.append(el("p",t("waitPickup"),"note"));
+        else if (!o.riderId) item.append(el("p",t("notReady"),"note good"));
     }
+    for (const o of entries) {
+        const link=el("button","","outline");
+        link.dataset.select=o.orderId;
+        link.append(group("row",el("strong","#"+short(o.orderId)),badge(o.task || o.progress)),el("span",o.seller));
+        link.onclick=()=>{
+            selectOrder(o);
+            if (matchMedia("(max-width:760px)").matches) focusHeading(detail.querySelector("h2"));
+        };
+        queue.append(link);
+    }
+    selectOrder(entries.find(o=>o.orderId===selectedOrder) || entries[0]);
 }
 function reattempt(o) {
     return group("actions",button("reattempt",()=>command("reattempt","#"+short(o.orderId),
@@ -337,13 +448,10 @@ async function riderTasks(box) {
         const expectedVersion=o.version;
         if (o.task==="assigned") {
             if (o.pickupSellerId) {
-                item.append(el("p",o.pickupShop),el("p",t("matchQuantity"),"minor"));
-                const verify=goods(item,o,true);
-                item.append(group("actions",button("pickup",()=>{
-                    verify();
-                    return command("pickup",ref+" · "+o.pickupShop,path+"shop-pickup",
-                        {expectedVersion,items:manifest(o),received:true});
-                })));
+                item.append(labelled("store",o.pickupShop),el("p",t("waitShop"),"note"));
+                const checklist=goods(item,o,true);
+                checklist(button("pickup",()=>command("pickup",ref+" · "+o.pickupShop,path+"shop-pickup",
+                    {expectedVersion,items:manifest(o),received:true})));
             } else {
                 const from=o.fromRiderId?t("rider")+" "+short(o.fromRiderId):t("godown")+" "+short(o.pickupSite);
                 item.append(el("p",from),group("actions",button("pickup",()=>command("pickup",ref+" · "+from,
@@ -352,41 +460,52 @@ async function riderTasks(box) {
             continue;
         }
         if (o.task==="in_transit") {
-            const stop=group("private",el("h2",o.address||o.locality));
+            const stop=group("private",group("inline",icon("pin"),el("h2",o.address||o.locality)));
             for (const line of [o.landmark,o.contact]) if (line) stop.append(el("p",line));
             item.append(stop);
         }
-        item.append(el("p",t("due")+" · "+money(o.outstandingPaise)));
+        if (o.task==="failed") item.append(el("p",t("waitManager"),"note"));
+        item.append(pair("due",money(o.outstandingPaise),"tone"));
         if (o.outstandingPaise>0) {
-            const received=amount(item,"cashIn",o.outstandingPaise);
-            item.append(group("actions",button("collect",()=>{
+            const collection=o.task==="failed"?el("details"):item;
+            if (collection!==item) {
+                collection.append(el("summary",t("alreadyReceived")));
+                item.append(collection);
+            }
+            const received=amount(collection,"cashIn",o.outstandingPaise);
+            collection.append(group("actions",button("collect",()=>{
                 const amountPaise=received();
                 return command("collect",ref+" · "+money(amountPaise)+" · "+t("cashConfirm"),path+"collect",
                     {expectedVersion,amountPaise,collectionRef:crypto.randomUUID()});
             })));
         }
-        if (o.task==="failed") {item.append(el("p",t("waitManager")));continue;}
+        if (o.task==="failed") continue;
         if (o.outstandingPaise===0) {
             const input=field(item,"proof","password");
             item.append(group("actions",button("deliver",()=>{
                 if (!input.reportValidity()) return;
-                const code=input.value; input.value="";
-                return command("deliver",ref+" · "+t("deliverConfirm"),path+"deliver",{expectedVersion,code,proofId:o.proofId});
+                return command("deliver",ref+" · "+t("deliverConfirm"),path+"deliver",
+                    {expectedVersion,code:input.value,proofId:o.proofId},"POST",()=>{input.value="";});
             })));
         }
-        const reason=select(item,"reason",["customer_unavailable","customer_refused","payment_unavailable"].map(k=>[k,t(k)]));
-        item.append(group("actions",button("fail",()=>command("fail",ref+" · "+t(reason.value),path+"fail",
+        const failure=el("details");
+        failure.append(el("summary",t("issue")));
+        const reason=select(failure,"reason",["customer_unavailable","customer_refused","payment_unavailable"].map(k=>[k,t(k)]));
+        failure.append(group("actions",button("fail",()=>command("fail",ref+" · "+t(reason.value),path+"fail",
             {expectedVersion,reason:reason.value}),"danger")));
+        item.append(failure);
     }
 }
 async function cash(box,manager) {
-    for (const c of await pages((manager?orders:tasks)+"/cash","collections")) {
+    const receipts=await pages((manager?orders:tasks)+"/cash","collections");
+    receipts.sort((a,b)=>Number(!a.differencePaise)-Number(!b.differencePaise));
+    for (const c of receipts) {
         const item=card(box,c.orderId,c.heldPaise?"heldCash":c.overagePaise?"overage":"closed");
         item.dataset.receipt=c.collectionRef;
         item.append(el("p",t("rider")+" "+short(c.riderId)+" · "+t("receipt")+" "+short(c.collectionRef),"minor"));
-        for (const [label,val] of [["collected",c.collectedPaise],["received",c.acknowledgedPaise],["difference",c.differencePaise]]) {
-            item.append(group("row",el("p",t(label)),el("strong",money(val))));
-        }
+        item.append(pair("collected",money(c.collectedPaise)),pair("acknowledged",money(c.acknowledgedPaise)),
+            pair(c.overagePaise?"overage":"withRider",money(c.overagePaise || c.heldPaise),
+                c.overagePaise>0 || c.heldPaise>0?"tone warning":"tone"));
         if (manager && c.heldPaise>0) {
             const order=await request(orders+"/"+c.orderId);
             const received=amount(item,"actual",c.heldPaise);
@@ -411,8 +530,9 @@ async function load() {
     view.replaceChildren();
     const pagesForUser=Object.assign({},...session.roles.map(role=>sections[role]),{security});
     if (!Object.hasOwn(pagesForUser,tab)) tab=Object.keys(pagesForUser)[0];
-    const heading=group("row",el("p",(session.roles.map(t).join(" / ")||t("account"))+" · "+short(session.principalId),"kicker"),
-        button("logout",()=>logout(),"light"));
+    $("identity").replaceChildren(el("span",session.roles.map(t).join(" / ")||t("account"),"kicker"),
+        el("small",short(session.principalId)));
+    $("exit").replaceChildren(button("logout",()=>logout(),"quiet"));
     const nav=el("nav");
     for (const key of Object.keys(pagesForUser)) {
         const link=button(key,async()=>{tab=key;await load();},tab===key?"current":"");
@@ -420,22 +540,25 @@ async function load() {
     }
     const list=el("section");
     list.id="list";
-    view.append(heading,nav,group("row",el("h1",t(tab)),button("refresh",load,"light")));
+    const panel=group("workspace",group("row",el("h1",t(tab)),button("refresh",load,"quiet")));
+    view.append(group("workspace-grid",nav,panel));
     await pagesForUser[tab](list);
     if (generation!==epoch) return;
-    if (!list.childElementCount) list.append(el("p",t("empty"),"empty"));
-    view.append(list);
-    // Never leave a private delivery stop on an abandoned or reassigned screen.
-    if (tab==="tasks") refreshTimer=setTimeout(()=>{
-        if (!busy && generation===epoch) {
-            list.replaceChildren(el("p",t("refreshTask"),"empty"));
-        }
-    },60000);
+    if (!list.childElementCount) list.append(empty(tab==="tasks"?"noTasks":"empty",sectionsIcons[tab]));
+    panel.append(list);
+    focusAfter=panel.querySelector("h1");
+    if (tab==="tasks") refreshTimer=setTimeout(()=>expireStops(list,generation),60000);
+}
+function expireStops(list,generation) {
+    if (generation!==epoch) return;
+    // Hide private destinations on schedule without destroying active inputs or checklists.
+    for (const stop of list.querySelectorAll(".private")) stop.remove();
+    list.prepend(group("note row",el("span",t("refreshTask")),button("refresh",start,"light")));
 }
 $("language").onchange = () => {
     lang=$("language").value;
     document.documentElement.lang=lang;
-    if (session) run(load); else signIn();
+    if (session) run(load); else signIn(loginMode);
 };
 document.addEventListener("visibilitychange",()=>{
     if (document.hidden && session && view.querySelector("#list")) {

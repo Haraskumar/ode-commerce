@@ -79,8 +79,10 @@ def authenticate(request, _actor, _clock, operation):
     else:
         with connection.cursor() as cur:
             parent = first(cur,"""SELECT a.login FROM workforce_account a JOIN workforce_session s USING(principal_id)
-                                  WHERE s.digest=%s AND s.revoked_at IS NULL""",(workforce.digest(token),))
-        subject = parent["login"] if parent else "no-session"
+                                  WHERE s.digest=%s AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+                                  AND s.seen_at>clock_timestamp()-%s*interval '1 second'""",
+                           (workforce.digest(token),settings.WORKFORCE_IDLE))
+        subject = parent["login"] if parent else None
     if operation not in ("logout","logout-all"):
         workforce.throttle(request.META.get("REMOTE_ADDR"),subject)
     with transaction.atomic(), connection.cursor() as cur:
@@ -152,6 +154,8 @@ def asset(request,name,kind):
 
 urlpatterns = [
     path("",asset,{"name":"workforce.html","kind":"text/html"}),
+    path("ui.css",asset,{"name":"ui.css","kind":"text/css"}),
+    path("ui.js",asset,{"name":"ui.js","kind":"text/javascript"}),
     path("workforce.css",asset,{"name":"workforce.css","kind":"text/css"}),
     path("workforce.js",asset,{"name":"workforce.js","kind":"text/javascript"}),
     path("languages.js",asset,{"name":"languages.js","kind":"text/javascript"}),

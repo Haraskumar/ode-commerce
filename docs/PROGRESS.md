@@ -91,5 +91,15 @@ Final PostgreSQL regression: **117/117 passed in 114.148 s**. Focused address/ca
 
 **Final verification · 18 December 2026.** 149/149 PostgreSQL tests in 130.525 s, one full run. Workforce HTTPS, existing customer browser, both authenticated operator purchases, populated upgrade and fenced restore passed. Dependency, environment and synthetic limits in the [Hydrogen review handoff](TESTING.md#authenticated-operator-checkpoint). No release, real identity recovery, payment integration or deployment. Owner decision still needed on proof, authorized reviewers and release of lost/held/restored accounts, including owner succession. Next: independent review only.
 
+### Four portal UI batch · 19 December 2026
+
+Customer shopping, cart, address, quote review, recovery and tracking now share local styles and controls with vendor, manager and rider workflows. Added three-language customer labels, a desktop queue with selected order, explicit cash review and separate failure and retry states. Static asset routes and a content hash for the customer stylesheet are the only server presentation changes. API contracts, permissions, order rules and schema remain unchanged.
+
+The disposable suite passed 150/150. Customer, two-vendor, operator and workforce checks passed using separate loopback ports while the normal demo ports were occupied. [Evidence and remaining checks](TESTING.md#four-portal-ui-checks). Awaiting independent UI review. No release or pilot activation.
+
+### Targeted pre-rehearsal corrections · 19 December 2026
+
+Corrected first-send versus uncertain checkout recovery, server search and cursor loading, explicit owned-cart resume, workforce validation and throttle scoping, offline recovery, operator reads, COD display, private-stop expiry and demo port collisions. [Targeted verification](TESTING.md#targeted-rehearsal-corrections--19-december-2026) is local only. No order-history API, permission, payment, schema or release change. F-10 remains open: do not enter real addresses; editing a selected saved entry can overwrite it. Independent full regression is pending.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

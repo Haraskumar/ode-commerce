@@ -1,4 +1,6 @@
 """Loopback HTTPS transport around the existing customer commands; no new auth authority."""
+import base64
+import hashlib
 from pathlib import Path
 
 from django.conf import settings
@@ -49,6 +51,8 @@ class LoopbackBoundary:
             "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'"
         )
+        if hasattr(response, "stylesheet_digest"):
+            response["Content-Security-Policy"] += f"; style-src 'sha256-{response.stylesheet_digest}'"
         patch_vary_headers(response, ["Cookie"])
         return response
 
@@ -85,12 +89,17 @@ def bootstrap(request):
 
 @require_GET
 def page(request):
-    return HttpResponse((ASSETS / "index.html").read_text(encoding="utf8"), content_type="text/html; charset=utf-8")
+    # Authorize only the exact static CSS in this document. No user data or inline scripts.
+    css = "\n".join((ASSETS / name).read_text(encoding="utf8") for name in ("ui.css", "customer.css"))
+    html = (ASSETS / "index.html").read_text(encoding="utf8").replace("/* bundled styles */", css)
+    response = HttpResponse(html, content_type="text/html; charset=utf-8")
+    response.stylesheet_digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode("ascii")
+    return response
 
 
 @require_GET
-def script(request):
-    return HttpResponse((ASSETS / "demo.js").read_text(encoding="utf8"), content_type="text/javascript; charset=utf-8")
+def script(request, name):
+    return HttpResponse((ASSETS / name).read_bytes(), content_type="text/javascript; charset=utf-8")
 
 
 @require_GET
@@ -103,7 +112,9 @@ def demo_site(request):
 
 urlpatterns = [
     path("", page),
-    path("demo.js", script),
+    path("ui.js", script, {"name": "ui.js"}),
+    path("customer-words.js", script, {"name": "customer-words.js"}),
+    path("demo.js", script, {"name": "demo.js"}),
     path("demo/site", demo_site),
     path("v1/auth/csrf", bootstrap),
     *urls.urlpatterns,

@@ -2,6 +2,8 @@
 from datetime import timedelta
 from uuid import uuid4
 from copy import deepcopy
+import base64
+import hashlib
 import json
 import unittest
 
@@ -56,6 +58,13 @@ class WebTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(override_settings(**WEB_SETTINGS, ODE_BROWSER_DEMO=True, ODE_DISPLAY_TEST_CODE=False))
         self.a = Browser()
+
+    def test_occupied_demo_port_fails_at_bind(self):
+        from .browser_demo import DemoServer, QuietHandler
+        with DemoServer(("127.0.0.1",0),QuietHandler) as occupied:
+            with self.assertRaisesRegex(OSError,f"port {occupied.server_port} already in use"):
+                with DemoServer(occupied.server_address,QuietHandler):
+                    self.fail("Second listener unexpectedly bound")
 
     def test_web_cookie_attributes_rotation_logout_and_expiry(self):
         a = self.a
@@ -122,6 +131,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(b.get(cart_path).status_code,404)
         self.assertEqual(b.send("POST",cart_path+"/items",add).status_code,404)
         self.assertEqual(a.send("POST",cart_path+"/items",add).status_code,200)
+        self.assertEqual(a.get("/v1/carts?limit=1").json()["carts"][0]["cartId"],cart["cartId"])
+        self.assertEqual(b.get("/v1/carts?limit=1").json()["carts"],[])
+        self.assertEqual(b.get(cart_path).status_code,404)
         request = {"cartId":cart["cartId"],"cartVersion":2,"delivery":"immediate","locality":"synthetic-ode"}
         self.assertEqual(a.send("POST","/v1/quotes",request).status_code,409)
         request.update(a.destination(fixture.site))
@@ -171,6 +183,24 @@ class WebTests(unittest.TestCase):
                 JOIN login_subject l ON l.customer_id=c.id WHERE l.phone_lookup=%s)""",
                        (keyed("customer-phone","+12025550155"),))
         self.assertEqual(a.get("/v1/carts").status_code,401)
+
+    def test_customer_styles_are_pinned_and_assets_are_scoped(self):
+        response = self.a.get("/")
+        self.assertEqual(response.status_code, 200)
+        css = response.content.split(b"<style>", 1)[1].split(b"</style>", 1)[0]
+        digest = base64.b64encode(hashlib.sha256(css).digest()).decode("ascii")
+        policy = response["Content-Security-Policy"]
+        self.assertIn(f"style-src 'sha256-{digest}'", policy)
+        self.assertNotIn("unsafe-inline", policy)
+        self.assertIn("default-src 'none'", policy)
+        self.assertIn("script-src 'self'", policy)
+        self.assertIn("frame-ancestors 'none'", policy)
+        for path in ("/ui.js", "/demo.js", "/customer-words.js"):
+            asset = self.a.get(path)
+            self.assertEqual(asset.status_code, 200)
+            self.assertIn("no-store", asset["Cache-Control"])
+            self.assertNotIn("style-src", asset["Content-Security-Policy"])
+        self.assertEqual(self.a.get("/workforce.js").status_code, 404)
 
     def test_browser_review_site_without_seed(self):
         response = self.a.get("/demo/site")

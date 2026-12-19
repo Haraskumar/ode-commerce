@@ -2,59 +2,129 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ODE Commerce · Local checkout</title>
+  <title>ODE Commerce</title>
+  <style>/* bundled styles */</style>
+  <script src="/ui.js" defer></script>
+  <script src="/customer-words.js" defer></script>
   <script src="/demo.js" defer></script>
 </head>
 <body>
-  <main>
-    <h1>Local customer checkout</h1>
-    <p>Disposable demo only. No SMS is sent and no payment is collected.</p>
-    <section>
-      <h2>Verify the fictional customer</h2>
-      <button type="button" id="send" disabled>Send test code to +1 202 555 0100</button>
-      <p>Fictional demo mailbox: <output id="mailbox">No code requested</output></p>
-      <label>Verification code <input id="code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
-      <button type="button" id="verify" disabled>Verify code</button>
+  <div class="demo" data-t="demo">Disposable demo only. No SMS is sent and no payment is collected.</div>
+  <header><div class="shell top">
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#125244"/><path d="M10 16h20l-1 15H11zM15 17v-3a5 5 0 0 1 10 0v3" stroke="#f9efe0" fill="none" stroke-width="2.4" stroke-linejoin="round"/><path d="m16 23 3 3 6-6" stroke="#ffd27e" stroke-width="2.5" fill="none"/></svg>ODE</div>
+    <select id="language" aria-label="Language · ભાષા · भाषा">
+      <option value="en" lang="en">English</option><option value="gu" lang="gu">ગુજરાતી</option><option value="hi" lang="hi">हिन्दी</option>
+    </select>
+    <button id="logout" class="quiet" data-t="logout" hidden></button>
+    <nav id="navigation" hidden>
+      <button data-page="shop" data-t="shop" data-icon="store"></button>
+      <button data-page="basket" id="cart-link" data-t="basket" data-icon="bag"></button>
+      <button data-page="orders" data-t="orders" data-icon="list"></button>
+    </nav>
+  </div></header>
+  <main class="shell">
+    <p id="status" role="status" aria-live="polite">…</p>
+    <section id="login" class="card stack" hidden>
+      <div id="login-languages"></div>
+      <div class="inline"><div class="pict" data-icon="shield"></div><h1 data-t="verifyPhone"></h1></div>
+      <p class="minor" data-t="demoPhone"></p>
+      <strong class="number">+1 202 555 0100</strong>
+      <form class="stack" id="verification" hidden autocomplete="off">
+        <div class="note good row"><span data-t="mailbox"></span><output id="mailbox"></output></div>
+        <label><span data-t="code"></span><input type="text" id="code" required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="off"></label>
+        <button id="verify" class="big" data-t="verify"></button>
+      </form>
+      <button id="send" data-t="send" disabled></button>
     </section>
-    <section>
-      <h2>Delivery destination</h2>
-      <fieldset id="destination" disabled>
-        <label>Saved address <select id="saved-address"><option value="">New address</option></select></label>
-        <button type="button" id="remove-address" disabled>Remove selected saved address</button>
-        <label>House and street <input id="address" maxlength="240" autocomplete="off" required></label>
-        <label>Service locality <input id="locality" maxlength="128" value="synthetic-ode" required></label>
-        <label>Landmark (optional) <input id="landmark" maxlength="120" autocomplete="off"></label>
-        <label>Contact number or delivery instructions <input id="contact" maxlength="120" autocomplete="off" required></label>
-        <label><input type="checkbox" id="remember"> Save these details for another order</label>
-      </fieldset>
+    <section id="shop" class="layout" hidden>
+      <div class="stack">
+        <button id="destination-link" class="quiet" data-icon="pin"><span id="where"></span><span data-icon="next"></span></button>
+        <div id="open-carts" class="panel stack" hidden></div>
+        <div class="hero">
+          <div><span data-t="region" class="kicker"></span><h1 data-t="welcome"></h1>
+            <p data-icon="cash" data-t="cod"></p></div>
+          <svg aria-hidden="true" viewBox="0 0 360 200" preserveAspectRatio="xMaxYMax meet"><circle fill="#ffd36a" cx="244" cy="95" r="89"/><path fill="#d9b45f" d="M0 194q52-85 149-39t211-25v70H0"/><path fill="#859c53" d="M0 200q74-63 182-17t178-53v70"/><g fill="#266649"><path d="M79 167q-54-5-49-37 4-25 19-24 16-54 44-19 18 19 12 39 36 36-26 41"/><path d="M329 174q-58-6-24-85 16-47 42-22 28 39 24 106"/></g><path d="M72 185v-74m0 30-17-17m17 6 13-17m247 69V89m0 32 14-17" stroke="#173f36" stroke-width="5" fill="none"/><g fill="#fffcdd"><path d="M68 108h74v71H68zM252 99h54v85h-54z"/><path d="M252 60h44v65h-44z"/></g><path d="M265 59V38l18 8-18 5" fill="#cc5435"/><path d="M245 91l20-36 20 36M55 113l44-32 42 32" fill="#ce623f"/><path d="M92 131h21v48H92zM285 121h12v22h-12z" fill="#2f6353"/><path d="M117 67h153v116H117z" fill="#ffdaa0"/><path d="M126 42h134v46H126z" fill="#144e40"/><text x="193" y="67" text-anchor="middle" font-size="23" font-family="system-ui" font-weight="900" fill="#fff5d8" letter-spacing="3">ODE</text><path d="M131 108h123v67H131z" fill="#183e34"/><path d="M139 132h63m-63 20h63" stroke="#d38c50" stroke-width="4"/><path d="M209 111v64" stroke="#edb975" stroke-width="4"/><path d="M144 128v-11h10v11m5 0v-16h10v16m7 0v-12h8v12m4 0v-11h9v11" fill="#f8d066"/><path d="M145 149v-11h12v11m6 0v-10h11v10m5 0v-12h15v12" fill="#d88d59"/><path d="M236 111v12" stroke="#ffedc5" stroke-width="2"/><circle cx="236" cy="125" r="5" fill="#ffd063"/><path d="M125 74h137l17 25H108z" fill="#e76643"/><path d="M139 74h15l-9 25h-19zm30 0h16l-1 25h-19zm32 0h16l5 25h-18zm32 0h15l12 25h-19z" fill="#fffae5"/><path d="M108 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#cf5130"/><path d="M127 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#fff3cd"/><path d="M146 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#cf5130"/><path d="M165 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#fff3cd"/><path d="M184 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#cf5130"/><path d="M203 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#fff3cd"/><path d="M222 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#cf5130"/><path d="M241 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#fff3cd"/><path d="M260 99h19v3a9.5 9.5 0 1 1-19 0z" fill="#cf5130"/><path d="M109 183h166" stroke="#ac7742" stroke-width="6"/><path d="M10 200l130-19h124l96 19" fill="#eabd6e"/><g transform="translate(224 144)"><g fill="#193b33" stroke="#fff3cd" stroke-width="3"><circle cx="13" cy="38" r="13"/><circle cx="76" cy="38" r="13"/></g><path d="M0 34q2-22 16-22h16l9 16h12L62 9l-8-8h13l11 25q17 1 15 10H0" fill="#f2a123"/><path d="M10 13h25M59 1h8" stroke="#143a30" stroke-width="5" stroke-linecap="round"/><rect x="-5" y="-10" width="29" height="22" rx="4" fill="#0c5c45"/><path d="M2 1l4 4 9-9" fill="none" stroke="#fff6d9" stroke-width="3"/></g><path d="M34 54q7-2 11 4 3-8 11-9M68 40q5-2 9 3 3-6 9-7" fill="none" stroke="#805c35" stroke-width="2.5" stroke-linecap="round"/></svg>
+        </div>
+        <form id="search-form" role="search" class="stack">
+          <label class="search inline" data-icon="search"><input id="query" type="search" maxlength="128" autocomplete="off"></label>
+          <div class="actions">
+            <button data-t="findItems"></button>
+            <button type="button" class="quiet" id="clear-search" data-t="clearSearch"></button>
+            <button type="button" class="outline" id="browse" data-icon="refresh" data-t="refresh"></button>
+          </div>
+        </form>
+        <div id="filters" class="actions"></div>
+        <div class="stack" id="products"></div>
+        <button id="load-more" class="outline" data-t="loadMore" hidden></button>
+      </div>
+      <aside id="summary"></aside>
+      <div id="bar" hidden><button id="view-cart" class="big row"></button></div>
     </section>
-    <section>
-      <h2>Order · cash on delivery</h2>
-      <label>Source <select id="source" disabled>
-        <option value="godown">ODE godown</option><option value="partner">Partner shop</option>
-      </select></label>
-      <button type="button" id="browse" disabled>Show available items</button>
-      <label>Item <select id="offer" disabled></select></label>
-      <label>Quantity <input type="number" id="qty" value="1" min="1" step="1"></label>
-      <button type="button" id="add-line" disabled>Add to cart</button>
-      <output id="cart-lines"></output>
-      <button type="button" id="reset-cart" disabled>Start a new cart</button>
-      <button type="button" id="quote" disabled>Get quote</button>
-      <p><output id="bill">No quote</output></p>
-      <button type="button" id="submit" disabled>Place order</button>
-      <button type="button" id="retry" disabled>Retry same checkout</button>
+    <section id="basket" class="center stack" hidden>
+      <h1 data-t="basket"></h1>
+      <div id="cart-lines"></div>
+      <button data-page="shop" class="quiet" data-t="more" data-icon="back"></button>
     </section>
-    <section>
-      <h2>Track your order</h2>
-      <label>Order reference <input id="reference" maxlength="36" autocomplete="off"></label>
-      <button type="button" id="refresh" disabled>Check order status</button>
-      <output id="tracking"></output>
-      <button type="button" id="proof" disabled>Show my delivery code</button>
-      <output id="delivery-code"></output>
-      <button type="button" id="logout" disabled>Log out</button>
+    <section id="address-page" class="center stack" hidden>
+      <div class="row"><h1 data-t="deliverTo"></h1><button id="address-back" class="quiet" data-t="back" data-icon="back"></button></div>
+      <form id="address-form" class="panel stack" autocomplete="off">
+        <fieldset id="destination" class="stack">
+          <label id="saved-label"><span data-t="saved"></span><select id="saved-address"></select></label>
+          <label><span data-t="address"></span><input id="address" maxlength="240" required></label>
+          <label><span data-t="landmark"></span><input id="landmark" maxlength="120"></label>
+          <label><span data-t="contact"></span><input id="contact" maxlength="120" required></label>
+          <label><span data-t="locality"></span><input id="locality" maxlength="128" value="synthetic-ode" required></label>
+          <label class="check"><input type="checkbox" id="remember"><span data-t="remember"></span></label>
+        </fieldset>
+        <button id="use-address" class="big"></button>
+        <button type="button" class="danger" id="remove-address" data-t="remove" hidden></button>
+      </form>
     </section>
-    <p role="status" id="status">Starting…</p>
+    <section id="review" class="center stack" hidden>
+      <div class="row"><h1 data-t="review"></h1><button data-page="basket" class="quiet" data-icon="back" data-t="basket"></button></div>
+      <div class="panel stack"><div id="bill" class="stack"></div><button class="big" id="submit" disabled></button></div>
+    </section>
+    <section id="pending" class="center panel stack" hidden>
+      <h1 data-t="pendingTitle"></h1>
+      <p class="note" data-t="recoverHelp"></p>
+      <button id="recover" class="big" data-t="recover"></button>
+      <button class="quiet" id="reload-pending" data-t="reload"></button>
+    </section>
+    <section id="orders" class="center stack" hidden>
+      <div class="row"><h1 data-t="orders"></h1><button id="lookup" class="quiet" data-t="find" data-icon="search"></button></div>
+      <form id="lookup-form" class="panel stack" autocomplete="off">
+        <label><span data-t="reference"></span><input id="reference" maxlength="36" required spellcheck="false"></label>
+        <button id="find" data-t="find"></button>
+      </form>
+      <article class="stack" id="order-detail" hidden>
+        <div class="row"><h2 id="order-number"></h2><button id="refresh" class="light" data-t="refresh" data-icon="refresh"></button></div>
+        <div id="tracking" class="stack"></div>
+        <div id="proof-box" class="stack" hidden>
+          <button id="proof" data-t="proof" disabled></button>
+          <output id="delivery-code"></output>
+          <p class="note" data-t="share"></p>
+        </div>
+        <button id="cancel-order" class="danger" data-t="cancelOrder" hidden></button>
+      </article>
+      <button id="retry" class="quiet" data-t="replay" hidden disabled></button>
+    </section>
+    <button id="reload" data-t="reload" hidden></button>
   </main>
+  <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-info">
+    <h2 id="confirm-title"></h2><p id="confirm-info"></p>
+    <form method="dialog" class="actions"><button value="cancel" id="cancel" class="light" autofocus></button><button value="ok" id="confirm"></button></form>
+  </dialog>
+  <dialog id="quantity-dialog" aria-labelledby="quantity-title">
+    <h2 id="quantity-title" data-t="quantity"></h2>
+    <form method="dialog" class="stack" id="quantity-form">
+      <label><span id="pack-name"></span><input id="quantity" type="number" min="1" step="1" required inputmode="numeric" autofocus></label>
+      <div class="actions">
+        <button class="light" id="quantity-back" type="button" data-t="cancel"></button>
+        <button value="update" data-t="update"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

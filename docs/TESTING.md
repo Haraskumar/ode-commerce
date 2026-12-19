@@ -1,5 +1,30 @@
 # Pilot test strategy
 
+## Four portal UI checks
+
+**19 December 2026 · local UI batch on f5b6b00.** Use the [Windows sandbox runner](../README.md#run-the-synthetic-m1-checkout-on-windows) with the arguments below. All records were synthetic. The Windows process sandbox blocked PostgreSQL startup with error 87. The documented runner succeeded outside that sandbox. A pre-existing pair of listeners occupied 8765 and 8766. Chrome rejected the mismatched certificate before sign-in. The browser and HTTPS checks used separate harness copies under `.tmp` with alternate loopback ports in the listeners, exact origins and drivers, and the existing pinned PostgreSQL binary path. Browser assets were unchanged between the checkout and these copies. The browser retained per-run certificate pinning.
+
+| Runner argument | Evidence |
+|---|---|
+| `test` | 150/150 in 165.796 s with migration replay, including the customer page's static CSS hash, scoped assets, previous permissions, packing races, stock and cash regressions. |
+| `browser-smoke` | Chrome 159, godown and partner shopping, CSRF denials, stale quote rejection, saved address reuse, lost checkout reply and same-tab recovery, replay, tracking and logout. |
+| `two-vendor-smoke` | Two multi-line browser purchases with the existing separate worker. Cancelling a seller change kept the original basket. Verified delivery proof and reconciliation at 20000 and 28000 paise. |
+| `workforce-smoke` | Independent HTTPS clients exercised shop isolation, site scope, customer denial, revoked grant retry and suspended rider. |
+| `operator-smoke` | Real forms and separate Chrome contexts for two vendors, manager, rider and customers. Three deliveries reconciled at 9500, 12000 and 12000 paise. The final delivery included two rice packs and one dal pack. A fourth order was declined, visible in exceptions, then cancelled. |
+
+The [operator driver](../scripts/operator-smoke.mjs) also exercises a confirmed seller switch, numeric quantity edits, stock rejection, required contact details, saved address changes and removal, lookup, cancellation availability before and after packing, each manifest check, failed delivery, manager reattempt, lost cash acknowledgement and exact retry. It checks representative screens at 320, 360, 390, 412, 768 and 1280 CSS pixels in English, Gujarati and Hindi, including control sizes, input font sizes and horizontal overflow. It samples keyboard focus, a long name and clearance above the mobile cart bar. Synthetic screenshots exclude setup keys, entered credentials and codes. See AT-01, AT-05, AT-09, AT-10, AT-13 and AT-15 for the wider acceptance criteria.
+
+These checks cover Chrome emulation. Physical low-end devices, screen readers, local language review and field usability remain unverified. Catalogue translations depend on seller data. Quoted lines, operator manifests and receipt names retain the labels supplied by the server. The fixture has no product image service or operator name directory. The single-shop COD limits still apply.
+
+### Targeted rehearsal corrections · 19 December 2026
+
+Follow-up on the uncommitted UI batch, not a repeat of the full run above. Use the same disposable runner, with a fresh database per invocation. These checks used pinned HTTPS at 127.0.0.1:38765 and a separate localhost:38766 customer origin in an isolated harness copy. The original listeners were left running. A second bind to an occupied test port now fails before TLS.
+
+- `test --match m1.test_workforce` (22), `test --match m1.test_web` (11) and `test --match m1.test_shopping` (17) passed. Includes password policy before TOTP, missing-session budgets, CSP, cross-customer carts, stale terms, last-unit contention and replay.
+- `browser-smoke`: 1,004 partner offers; two initial catalogue requests (one per source), two on language change, one on Load more and one per partner-filtered query. Gujarati results for *sabun*, *soap* and *સાબુ* match the server. A late response cannot replace the newer query. Both sources match *sabun*; switching to a partner-only result preserves the godown selection. Resume rechecks the cart after reload: a simulated terms change blocks quoting, and a fresh read restores the original cart without a quote or browser-stored cart data. First-submit CSRF and simulated origin denials return to review. After a dropped 201 and subsequent denials, recovery returns 200 with the original intent. Final database counts: 2 purchases, 1 held godown unit, 2 bookings, 1 reservation, 1 partner request.
+- `operator-smoke`: first-session 503 and explicit retry, invalid security forms with zero requests, first-send request counts, queue order, cash retry context, and active proof input preserved while the private stop disappears. Rice ₹80 + dal ₹30 + fee ₹10 = ₹120. Customer due ₹0 after collection; rider holds ₹120 until receipt. A separate ₹120 collection settles in ₹70 and ₹50 receipts. The first offline injection missed page startup; enabling the Chrome Page domain before navigation exercised the failure and passed.
+- `two-vendor-smoke` and `workforce-smoke` passed with the original custody, receipt and access assertions. JavaScript syntax, translation references and whitespace checked. Full independent regression remains with Helium.
+
 ## Authenticated operator checkpoint
 
 **18 December 2026 · local changes after ad8ffde, through [0023](../m1/migrations/0023_workforce_recovery.sql).** Reproduce after [setup](../README.md#local-workforce-authentication) with `.\.venv\Scripts\python.exe -m m1.sandbox` and the arguments below. Windows, CPython 3.14.7, Django 5.2.20, PyOTP 2.12.5, PostgreSQL 17.12, Chrome 159.0.8154.59. The sandbox blocked the PyPI metadata request; approved direct PyPI checks and the binary-only hash-locked install succeeded, as did `pip check`. Disposable runs used the previously established Windows exception for PostgreSQL and OpenSSL. All started clusters stopped.

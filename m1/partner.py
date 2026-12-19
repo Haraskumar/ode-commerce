@@ -9,9 +9,9 @@ from .checkout import MIN_TRAVEL, Denied, first, rows
 from . import vendor
 
 DELAY_NOTICES = {
-    "en":"The partner shop needs time to confirm and prepare this item.",
-    "gu":"ભાગીદાર દુકાનને આ વસ્તુની પુષ્ટિ કરવા અને તૈયાર કરવા માટે સમય જોઈએ છે.",
-    "hi":"साझेदार दुकान को इस सामान की पुष्टि और तैयारी के लिए समय चाहिए।",
+    "en":"The partner shop needs time to confirm and prepare your order.",
+    "gu":"ભાગીદાર દુકાનને આ ઓર્ડરની પુષ્ટિ અને તૈયારી માટે સમય જોઈએ છે.",
+    "hi":"साझेदार दुकान को इस ऑर्डर की पुष्टि और तैयारी के लिए समय चाहिए।",
 }
 DELAY_NOTICE = DELAY_NOTICES["en"]
 

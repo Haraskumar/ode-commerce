@@ -314,6 +314,27 @@ class WorkforceSessionTests(unittest.TestCase):
             checked(a.signin(secrets.token_urlsafe(24)),401)
             checked(a.signin(a.codes[1]),429)
 
+    def test_missing_session_has_no_shared_account_budget(self):
+        # Keep these bursts out of the shared loopback budget of other test cases.
+        with transaction.atomic():
+            other = Worker()
+            for _ in range(10):
+                self.a.client.cookies[WORKFORCE_COOKIE] = secrets.token_urlsafe(32)
+                checked(self.a.post("confirm",{"code":"000000"}),401)
+            checked(other.post("confirm",{"code":"000000"}),401)
+            peer = str(uuid4())
+            for _ in range(80):
+                workforce.throttle(peer,None)
+            with self.assertRaises(Denied) as limited:
+                workforce.throttle(peer,None)
+            self.assertEqual(limited.exception.status,429)
+            for _ in range(10):
+                workforce.throttle("another-peer","no-session")
+            with self.assertRaises(Denied) as account:
+                workforce.throttle("third-peer","no-session")
+            self.assertEqual(account.exception.status,429)
+            transaction.set_rollback(True)
+
     def test_transport_csrf_and_no_fixture_fallback(self):
         self.enrol()
         a = self.a
@@ -330,6 +351,8 @@ class WorkforceSessionTests(unittest.TestCase):
         self.assertEqual(shell.status_code,200)
         self.assertIn("no-store",shell["Cache-Control"])
         self.assertIn("frame-ancestors 'none'",shell["Content-Security-Policy"])
+        self.assertIn("style-src 'self'",shell["Content-Security-Policy"])
+        self.assertNotIn("unsafe-inline",shell["Content-Security-Policy"])
         checked(a.post("login",{"login":self.login,"password":a.password,"code":a.codes[1],"role":"manager"}),400)
         b = Worker()
         b.client.cookies[COOKIE] = a.token()
@@ -361,6 +384,17 @@ class WorkforceSessionTests(unittest.TestCase):
         checked(a.signin(a.codes[4]),200)
         with override_settings(WORKFORCE_IDLE=40000), patch("m1.workforce.timezone.now",return_value=now+timedelta(hours=9)):
             checked(a.get(),401)
+
+    def test_password_policy_precedes_totp_after_session_check(self):
+        self.enrol()
+        a = self.a
+        data = {"password":a.password,"code":a.codes[1],"newPassword":"short"}
+        with patch.object(workforce_factor,"verify") as verify:
+            checked(Worker().post("change-password",data),401)
+            checked(a.post("change-password",data),400)
+            verify.assert_not_called()
+        checked(a.post("change-password",data | {"newPassword":secrets.token_urlsafe(32)}),200)
+        checked(a.get(),401)
 
     def test_factor_replacement_and_password_change(self):
         self.enrol()

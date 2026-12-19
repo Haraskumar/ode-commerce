@@ -41,7 +41,7 @@ def validators():
 
 
 @sensitive_variables()
-def password_hash(password: str, login: str) -> str:
+def check_password_policy(password: str, login: str) -> None:
     if (not isinstance(password, str) or len(password)>128 or not password.strip()
             or login in password.casefold() or "\x00" in password):
         raise Denied(400, "invalid_password")
@@ -49,20 +49,21 @@ def password_hash(password: str, login: str) -> str:
         validate_password(password, password_validators=validators())
     except ValidationError:
         raise Denied(400, "invalid_password") from None
-    return make_password(password)
 
 
-def throttle(source: str, subject: str, *, using="default") -> None:
+def throttle(source: str, subject: str | None, *, using="default") -> None:
     """Charge before authentication in a separate transaction, even on failure."""
-    if not source or not subject:
+    if not source or subject=="":
         raise rejected()
     now = timezone.now()
     cutoff = now - timedelta(seconds=settings.WORKFORCE_WINDOW)
     limited = False
     with transaction.atomic(using=using), connections[using].cursor() as cur:
-        for scope, limit in (("all",settings.WORKFORCE_GLOBAL_LIMIT),
-                             ("peer:"+source,settings.WORKFORCE_PEER_LIMIT),
-                             ("account:"+subject,settings.WORKFORCE_ACCOUNT_LIMIT)):
+        budgets = [("all",settings.WORKFORCE_GLOBAL_LIMIT),("peer:"+source,settings.WORKFORCE_PEER_LIMIT)]
+        # No account for an absent/invalid session. Never allocate buckets from untrusted cookies.
+        if subject is not None:
+            budgets.append(("account:"+subject,settings.WORKFORCE_ACCOUNT_LIMIT))
+        for scope, limit in budgets:
             cur.execute("""INSERT INTO workforce_budget(bucket,started_at,attempts) VALUES (%s,%s,1)
                 ON CONFLICT(bucket) DO UPDATE SET
                   attempts=CASE WHEN workforce_budget.started_at<=%s THEN 1 ELSE workforce_budget.attempts+1 END,
@@ -105,7 +106,8 @@ def activate(cur, login: str, invitation: str, password: str):
             or not secrets.compare_digest(account["invitation"],digest(invitation))
             or account["invite_until"]<=timezone.now()):
         raise rejected()
-    encoded = password_hash(password,login)
+    check_password_policy(password,login)
+    encoded = make_password(password)
     cur.execute("""UPDATE workforce_account SET invitation=NULL,invite_until=NULL,password_hash=%s
                    WHERE principal_id=%s""",(encoded,account["principal_id"]))
     return account["principal_id"]
@@ -228,11 +230,13 @@ def authenticate(cur, operation: str, data: dict, token: str):
                     (pending,step,principal))
         record(cur,principal,"confirmation" if operation=="confirm" else "replace_confirm")
         return {"authenticated":True},issue(cur,principal,token)
-    verify_credentials(cur,account,data["password"],data["code"])
     if operation=="change-password":
-        encoded = password_hash(data["newPassword"],account["login"])
+        check_password_policy(data["newPassword"],account["login"])
         if data["newPassword"]==data["password"]:
             raise Denied(400,"invalid_password")
+    verify_credentials(cur,account,data["password"],data["code"])
+    if operation=="change-password":
+        encoded = make_password(data["newPassword"])
         cur.execute("UPDATE workforce_account SET password_hash=%s WHERE principal_id=%s",(encoded,principal))
         record(cur,principal,"password_change")
         return {"authenticated":False},""

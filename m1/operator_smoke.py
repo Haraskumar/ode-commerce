@@ -8,13 +8,25 @@ from unittest.mock import patch
 
 from django.utils import timezone
 import pyotp
+from psycopg.types.json import Jsonb
 
 from . import workforce_admin, workforce_factor
-from .fixture import fixture_db
+from .fixture import fixture_db, insert
 from .recovery_fixture import enrol
 
 
 def run(journey,other,folder,pin):
+    # Extra catalogue data belongs only to the disposable browser test.
+    groceries = []
+    with fixture_db() as db:
+        for label,gu,hi,pack,price,units in (
+            ("Rice","ચોખા","चावल","1 kg",4000,2), ("Toor dal","તુવેર દાળ","अरहर दाल","500 g",3000,1)
+        ):
+            product = insert(db,"product",label=label,names=Jsonb({"gu":gu,"hi":hi}))
+            sku = insert(db,"sku",product_id=product,pack=pack,requires_expiry=False)
+            offer = insert(db,"offer",sku_id=sku,seller_id=journey.shop.seller,unit_paise=price,eligible=True)
+            db.execute("INSERT INTO partner_verified_stock VALUES (%s,%s)",(offer,units))
+            groceries.append(str(offer))
     initial = secrets.token_urlsafe(32)
     workforce_admin.bootstrap("demo-owner",initial)
     password,auth,_ = enrol("demo-owner",initial)
@@ -40,7 +52,7 @@ def run(journey,other,folder,pin):
             driver.stdin.write(json.dumps(data)+"\n")
             driver.stdin.flush()
         try:
-            reply({"users":users,"offers":[str(journey.shop.offer),str(other.offer)]})
+            reply({"users":users,"offers":[str(journey.shop.offer),str(other.offer)],"groceries":groceries})
             for message in driver.stdout:
                 data = json.loads(message)
                 if "completed" in data:
@@ -52,14 +64,14 @@ def run(journey,other,folder,pin):
                     reply(devices[name].at(timezone.now(),counter_offset=-1))
                 else:
                     reply(devices[name].now())
-            if driver.wait(timeout=10) or len(set(completed))!=2:
+            if driver.wait(timeout=10) or len(set(completed))!=3:
                 raise RuntimeError("Operator browser acceptance failed")
         finally:
             if driver.poll() is None:
                 driver.kill()
                 driver.wait()
     with fixture_db() as db:
-        for order,shop,amount in zip(completed,(journey.shop,other),(9500,12000),strict=True):
+        for order,shop,amount in zip(completed,(journey.shop,other,journey.shop),(9500,12000,12000),strict=True):
             rows = db.execute("""SELECT p.state,r.seller_id,c.amount_paise,a.actual_paise,
                 v.login,m.login,u.login,k.manifest=h.manifest AND k.manifest=t.pickup_manifest
                 FROM purchase p JOIN partner_request r ON r.order_id=p.id
@@ -69,10 +81,13 @@ def run(journey,other,folder,pin):
                 JOIN workforce_account v ON v.principal_id=k.actor_id AND v.principal_id=h.actor_id
                 JOIN workforce_account m ON m.principal_id=a.manager_id
                 JOIN workforce_account u ON u.principal_id=c.rider_id AND u.principal_id=t.rider_id
-                WHERE p.id=%s""",(order,)).fetchall()
-            if rows!=[("delivered",shop.seller,amount,amount,"shop-a" if shop==journey.shop else "shop-b",
-                       "manager","rider",True)]:
+                WHERE p.id=%s ORDER BY a.actual_paise""",(order,)).fetchall()
+            receipts = [5000,7000] if shop==other else [amount]
+            if sum(receipts)!=amount or rows!=[
+                ("delivered",shop.seller,amount,received,"shop-a" if shop==journey.shop else "shop-b",
+                 "manager","rider",True) for received in receipts
+            ]:
                 raise AssertionError("Browser receipt, custody, actor or cash mismatch")
-        if db.execute("SELECT count(*) FROM purchase").fetchone()!=(2,):
+        if db.execute("SELECT count(*),count(*) FILTER (WHERE state='cancelled') FROM purchase").fetchone()!=(4,1):
             raise AssertionError("Unexpected purchase count")
-    print("PASS two customer purchases, authenticated browser custody and exact COD close: 9500 and 12000 paise.")
+    print("PASS three purchases with authenticated custody, exact COD close and one additional cancellation.")

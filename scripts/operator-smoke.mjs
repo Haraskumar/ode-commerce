@@ -1,7 +1,7 @@
 // Real Chromium, fresh profile, loopback DevTools only. Do not collect network
 // traces or dump the DOM: either could disclose the fictional code/credentials.
 import {spawn} from "node:child_process";
-import {existsSync, readFileSync} from "node:fs";
+import {existsSync, readFileSync, mkdtempSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {once} from "node:events";
@@ -13,7 +13,9 @@ const input = createInterface({input:process.stdin});
 const lines = input[Symbol.asyncIterator]();
 const receive = async () => JSON.parse((await lines.next()).value);
 const transmit = value => process.stdout.write(JSON.stringify(value)+"\n");
-const {users,offers} = await receive();
+const {users,offers,groceries} = await receive();
+const screenshots=mkdtempSync(resolve(".tmp","ui-review-"));
+console.error("Local screenshot folder",screenshots);
 const profile = resolve(folder,"operator-profile");
 const binary = [join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe"),
     join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe")].find(existsSync);
@@ -62,7 +64,7 @@ try {
     };
     const literal = JSON.stringify;
     const workforce = "https://127.0.0.1:8765/";
-    async function open(url,width) {
+    async function open(url,width,offline=false) {
         const {browserContextId} = await send("Target.createBrowserContext");
         const {targetId} = await send("Target.createTarget",{url:"about:blank",browserContextId});
         const {sessionId} = await send("Target.attachToTarget",{targetId,flatten:true});
@@ -71,22 +73,38 @@ try {
             if (r.exceptionDetails) throw Error("Browser action failed");
             return r.result.value;
         };
-        await send("Emulation.setDeviceMetricsOverride",{width,height:790,deviceScaleFactor:2,mobile:true},sessionId);
-        await send("Page.navigate",{url},sessionId);
+        async function resize(px) {
+            await send("Emulation.setDeviceMetricsOverride",{width:px,height:844,deviceScaleFactor:1,mobile:px<800},sessionId);
+        }
+        await resize(width);
+        if (offline) {
+            await send("Page.enable",{},sessionId);
+            await send("Page.addScriptToEvaluateOnNewDocument",{source:`(() => {
+                const original=window.fetch;
+                window.fetch=(...args)=>{
+                    if (args[0]!=="/v1/workforce/session") return original(...args);
+                    window.fetch=original;
+                    return Promise.resolve(Response.json({error:"offline"},{status:503}));
+                };
+            })()`},sessionId);
+        }
+        const navigation=await send("Page.navigate",{url},sessionId);
+        if (navigation.errorText) throw Error(navigation.errorText);
         const ready=async()=>{
             await waitFor(()=>evaluate("document.querySelector('main') && !document.querySelector('main').inert && !document.querySelector('#view')?.inert"),"interface ready");
             if (await evaluate("!!document.querySelector('#message.error')")) throw Error("Operator action rejected");
         };
         const selector = css => "document.querySelector("+literal(css)+")";
-        const visible = async css => waitFor(()=>evaluate("!!"+selector(css)),css);
+        const visible = async css => waitFor(()=>evaluate("!!"+selector(css)+"?.offsetWidth"),css);
         const click = async css => {
             await visible(css);
-            if (!await evaluate("(()=>{const b="+selector(css)+";if(b.disabled || b.closest('[inert]')) return false; b.scrollIntoView({block:'center'}); b.click();return true;})()"))
+            if (!await evaluate("(()=>{const b="+selector(css)+";if(!b.offsetWidth || b.disabled || b.closest('[inert]')) return false; b.scrollIntoView({block:'center'}); b.click();return true;})()"))
                 throw Error("Inactive control: "+css);
         };
         const fill = async (css,value) => {
             await visible(css);
-            await evaluate(selector(css)+".value="+literal(value)+";true");
+            await evaluate("(()=>{const field="+selector(css)+";field.value="+literal(value)+
+                ";field.dispatchEvent(new Event('input',{bubbles:true}));})()");
         };
         const act = async (id,confirm=false,scope="") => {
             await ready();
@@ -98,20 +116,80 @@ try {
             await send("Page.bringToFront",{},sessionId);
             await ready();
         };
-        const layout = async()=>{
-            if (!await evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('button,input:not([type=checkbox]),select')].every(n=>!n.offsetWidth||n.offsetHeight>=44)"))
-                throw Error("Mobile overflow or small control");
+        const layout=async()=>{
+            const result=await evaluate(`(()=>{
+                if(document.documentElement.scrollWidth>innerWidth) return "page overflow";
+                for(const node of document.querySelectorAll("button, input:not([type=checkbox]), select, summary, label.check")) {
+                    if(!node.offsetWidth) continue;
+                    if(node.offsetHeight<44 || node.offsetWidth<44) return "small target "+node.tagName+" "+node.id;
+                    if(node.matches("input,select") && parseFloat(getComputedStyle(node).fontSize)<16) return "small input";
+                    if(node.getBoundingClientRect().right>innerWidth+1) return "control overflow "+node.id;
+                }
+                return "";
+            })()`);
+            if (result) throw Error(result);
         };
+        async function locale(value) {
+            await fill("#language",value);
+            await evaluate("document.querySelector('#language').dispatchEvent(new Event('change'));true");
+            await ready();
+        }
+        async function shot(name) {
+            // Never capture enrolment, login credentials, mailbox or delivery codes.
+            if (!await evaluate(`![...document.querySelectorAll("input[type=password],#code,output")].some(n=>n.value||n.textContent)`))
+                throw Error("Private value on screen");
+            await evaluate("window.scrollTo(0,0);true");
+            await layout();
+            const {width,height,lang}=await evaluate(`({width:innerWidth,
+                height:document.querySelector('dialog[open]') || document.querySelector('#bar')?.offsetHeight
+                    ? innerHeight : document.documentElement.scrollHeight,
+                lang:document.documentElement.lang})`);
+            const result=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+                clip:{x:0,y:0,width,height,scale:1}},sessionId);
+            writeFileSync(join(screenshots,name+"-"+lang+"-"+width+".png"),Buffer.from(result.data,"base64"));
+        }
+        async function matrix(name,desktop=false) {
+            for (const language of ["gu","hi","en"]) {
+                await locale(language);
+                for (const px of [320,360,390,412,768,1280]) {
+                    await resize(px);
+                    await layout();
+                    if (px===({gu:360,hi:390,en:desktop?1280:390})[language]) await shot(name);
+                }
+            }
+            await resize(width);
+        }
+        const keyboard=async()=>{
+            await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9},sessionId);
+            await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9},sessionId);
+            if (!await evaluate("document.activeElement.matches(':focus-visible') && getComputedStyle(document.activeElement).outlineStyle!=='none'"))
+                throw Error("Keyboard focus missing");
+        };
+        if (offline) {
+            await visible('#view button');
+            if (!await evaluate('!!view.querySelector("[data-action=refresh]")'))
+                throw Error("First session failure did not render a retry action");
+            if (!await evaluate('notice.textContent===t("network") && !view.querySelector(".private")'))
+                throw Error("Offline retry missing or stale private data");
+            await click('#view [data-action="refresh"]');
+        }
         await visible(url===workforce?'[data-action="activate"]':'#send:not(:disabled)');
         await ready();
-        return {evaluate,click,fill,act,visible,ready,focus,layout};
+        return {evaluate,click,fill,act,visible,ready,focus,layout,shot,matrix,locale,resize,keyboard};
     }
     const operators = {};
     for (const login of Object.keys(users)) {
-        const page=operators[login]=await open(workforce,login==="rider"?360:390);
+        const page=operators[login]=await open(workforce,login==="rider"?360:390,login==="manager");
         const {fill,act,evaluate,layout}=page;
         await layout();
+        if (login==="shop-a") {
+            await page.shot("staff-sign-in");
+            await page.keyboard();
+            await act("migrate-factor");
+            await page.shot("staff-migration");
+        }
         await act("activate");
+        if (login==="shop-a") await page.shot("staff-activation");
         await fill("[name=loginName]",login);
         await fill("[name=invitation]",users[login].invitation);
         await fill("[name=password]",users[login].password);
@@ -138,59 +216,304 @@ try {
             throw Error("Unexpected browser storage");
         if (login.startsWith("shop")) {
             await act("inventory");
-            await fill("[name=units]","1");
-            await act("report",true);
+            const stock=login==="shop-a"?[[offers[0],1],[groceries[0],2],[groceries[1],1]]:[[offers[1],1]];
+            if (!await evaluate("document.querySelectorAll('[data-offer]').length==="+stock.length))
+                throw Error("Unexpected shop stock scope");
+            for (const [id,units] of stock) {
+                const scope='[data-offer="'+id+'"]';
+                await fill(scope+" [name=units]",String(units));
+                await evaluate("performance.clearResourceTimings()");
+                await act("report",true,scope);
+                if (await evaluate('performance.getEntriesByType("resource").some(r=>r.name.endsWith("/workforce/csrf") || r.name.endsWith("/workforce/session"))'))
+                    throw Error("Redundant credential reads on first send");
+            }
+            if (login==="shop-a") await page.matrix("vendor-stock");
+        } else if (login==="manager") {
+            if (!await evaluate(`[{progress:"pending"},{progress:"accepted"},{progress:"packed"},
+                {progress:"late",readyEstimate:"invalid"},{progress:"failed",readyEstimate:"2026-01-01"}]
+                .sort(compareOrders).map(o=>o.progress).join()==="failed,late,packed,accepted,pending"`))
+                throw Error("Unexpected queue priority");
+            await act("security");
+            await page.shot("staff-security");
+            if (!await evaluate(`(() => {
+                const original=window.fetch;
+                let requests=0;
+                window.fetch=()=>{requests++; throw Error("Unexpected submission");};
+                try {
+                    const change=document.querySelector('[data-action=change-password]');
+                    const replace=document.querySelector('[data-action=replace-factor]');
+                    change.click(); replace.click();
+                    const fields=change.form.elements;
+                    fields.password.value=crypto.randomUUID();
+                    fields.code.value="123";
+                    fields.newPassword.value=fields.confirmPassword.value=crypto.randomUUID();
+                    change.click();
+                    fields.code.value="123456";
+                    for (const invalid of ["short","1".repeat(16)," ".repeat(16),fields.password.value]) {
+                        fields.newPassword.value=fields.confirmPassword.value=invalid;
+                        change.click();
+                    }
+                    fields.newPassword.value=crypto.randomUUID();
+                    change.click();
+                    return !requests && !dialog.open && !busy && notice.textContent===t("mismatch");
+                } finally { window.fetch=original; }
+            })()`))
+                throw Error("Security validation did not block invalid submissions locally");
+            await evaluate("status()");
+            await act("exceptions");
+            await page.shot("manager-exceptions");
+        } else {
+            await page.shot("rider-empty");
         }
         console.error("PASS separate activation, MFA, login and narrow viewport:",login);
     }
     const {manager,rider}=operators;
-    for (const [index,login] of ["shop-a","shop-b"].entries()) {
+    async function checklist(page,card,action,count) {
+        const inputs=card+' input[type=checkbox]';
+        if (!await page.evaluate("document.querySelectorAll("+literal(inputs)+").length==="+count))
+            throw Error("Missing manifest items");
+        for (let i=0;i<count;i++) {
+            if (!await page.evaluate("document.querySelector("+literal(card+' [data-action="'+action+'"]')+").disabled"))
+                throw Error("Action enabled before all item checks");
+            await page.click(inputs+":not(:checked)");
+        }
+        await page.act(action,true,card);
+    }
+    for (const [index,login] of ["shop-a","shop-b","shop-a"].entries()) {
+        const multi=index===2;
         const shop=operators[login];
         const buyer=await open("https://localhost:8766/",390);
+        const verifyBill=async selector=>{
+            if (!await buyer.evaluate(`(() => {
+                const box=document.querySelector(${literal(selector)});
+                const amounts=[...box.querySelectorAll(".line .price")].map(n=>n.textContent).sort();
+                const totals=[...box.querySelectorAll(".pair strong")].map(n=>n.textContent);
+                return amounts.join()==="₹30,₹80" && ["₹110","₹10","₹120"].every(s=>totals.includes(s))
+                    && money(9950)==="₹99.50" && money(1000050)==="₹10,000.50";
+            })()`)) throw Error("Incorrect two-line COD breakdown");
+        };
         const customer = async (id,step) => {
             await buyer.click("#"+id);
             await waitFor(()=>buyer.evaluate("document.querySelector('#status').dataset.step==="+literal(step)),step);
             await buyer.ready();
         };
+        if (!index) {
+            await buyer.matrix("customer-verification");
+            await buyer.keyboard();
+        }
         await customer("send","sent");
         await buyer.evaluate("document.querySelector('#code').value=document.querySelector('#mailbox').textContent;true");
         await customer("verify","verified");
-        await buyer.fill("#address","Fixture lane "+index);
-        await buyer.fill("#contact","Knock twice");
-        await buyer.fill("#source","partner");
-        await customer("browse","browsed");
-        await buyer.fill("#offer",offers[index]);
-        await customer("quote","quoted");
+        const edit=async(id,action="add")=>{
+            await buyer.click('#products [data-offer="'+id+'"] [data-edit="'+action+'"]');
+            await buyer.ready();
+            if (!await buyer.evaluate("document.querySelector('#status').dataset.step==='edited'")) throw Error("Cart edit failed");
+        };
+        const destination=async()=>{
+            await buyer.click("#view-cart");
+            await buyer.click("#cart-lines [data-action=quote]");
+            await buyer.fill("#address","Fixture lane "+index);
+            await buyer.fill("#contact","Knock twice");
+            await customer("use-address","quoted");
+        };
+        let extraOrder;
+        if (!index) {
+            await buyer.resize(1280);
+            await buyer.shot("customer-all-shops");
+            await buyer.resize(390);
+            await buyer.fill("#query","zzzzzz");
+            await buyer.visible("#products .empty");
+            await buyer.shot("customer-search-empty");
+            await buyer.fill("#query","");
+            await buyer.click("#products .own [data-edit=add]");
+            await buyer.ready();
+            await buyer.click('#products [data-offer="'+offers[0]+'"] [data-edit=add]');
+            await buyer.visible("dialog[open]");
+            await buyer.shot("customer-switch-seller");
+            await buyer.click("#confirm");
+            await buyer.ready();
+            if (!await buyer.evaluate("cart.items.length===1 && cart.items[0].offerId==="+literal(offers[0])))
+                throw Error("Seller switch did not replace cart");
+        } else if (multi) {
+            await edit(groceries[0]);
+            await buyer.click("#view-cart");
+            await buyer.click("#cart-lines [data-action=quote]");
+            await buyer.fill("#address","Fictional lane");
+            await buyer.fill("#contact","Ring once");
+            await buyer.click("#remember");
+            await customer("use-address","quoted");
+            // Capture the recovery view without persisting or disclosing any credential.
+            await buyer.evaluate(`(()=>{
+                const original=window.fetch;
+                window.fetch=async (...args)=>{
+                    const response=await original(...args);
+                    if (args[0]==="/v1/orders" && response.status===201) {
+                        window.fetch=original;
+                        throw Error("Lost acknowledgement");
+                    }
+                    return response;
+                };
+            })()`);
+            await customer("submit","error");
+            await buyer.shot("customer-recovery");
+            await customer("recover","ordered");
+            extraOrder=await buyer.evaluate("document.querySelector('#reference').value");
+            const extraCard='[data-order="'+extraOrder+'"]';
+            await shop.focus();
+            await shop.act("requests");
+            await shop.act("decline",true,extraCard);
+            await manager.focus();
+            await manager.act("exceptions");
+            await manager.visible(extraCard);
+            await manager.matrix("manager-exception-detail",true);
+            await buyer.focus();
+            await customer("refresh","tracked");
+            await buyer.shot("customer-on-hold");
+            await buyer.click('[data-page="shop"]');
+            await buyer.ready();
+            await edit(groceries[0]);
+            await edit(groceries[0],"plus");
+            await edit(groceries[1]);
+            if (!await buyer.evaluate("cart.items.length===2 && packs()===3 && cart.estimate.payablePaise===12000"))
+                throw Error("Unexpected two-line cart");
+            await buyer.matrix("customer-shop",true);
+            await buyer.evaluate("window.scrollTo(0,document.documentElement.scrollHeight);true");
+            if (!await buyer.evaluate(`document.querySelector("#products").getBoundingClientRect().bottom <=
+                document.querySelector("#bar").getBoundingClientRect().top+1`)) throw Error("Cart bar obscures catalogue");
+            await buyer.evaluate(`(()=>{const title=document.querySelector(".product h3");
+                title.textContent=title.textContent.repeat(30);})()`);
+            await buyer.resize(360);
+            await buyer.layout();
+            await buyer.resize(390);
+            await buyer.click('#view-cart');
+            const rice='#cart-lines [data-offer="'+groceries[0]+'"]';
+            await buyer.click(rice+' [data-edit=quantity]');
+            await buyer.visible("#quantity-dialog[open]");
+            await buyer.shot("customer-quantity");
+            await buyer.fill("#quantity","3");
+            await buyer.click('#quantity-form [value="update"]');
+            await buyer.ready();
+            if (!await buyer.evaluate("document.querySelector('#status').dataset.step==='error' && packs()===3"))
+                throw Error("Stock limit lost the cart");
+            await buyer.shot("customer-stock-error");
+            await buyer.click(rice+' [data-edit=minus]');
+            await buyer.ready();
+            await buyer.click(rice+' [data-edit=quantity]');
+            await buyer.fill("#quantity","2");
+            await buyer.click('#quantity-form [value="update"]');
+            await buyer.ready();
+            if (!await buyer.evaluate("packs()===3")) throw Error("Quantity entry failed");
+            await buyer.matrix("customer-cart");
+            await verifyBill("#cart-lines");
+            await buyer.click("#cart-lines [data-action=quote]");
+            await buyer.ready();
+            await buyer.click("#bill button");
+            await buyer.shot("customer-saved-address");
+        } else await edit(offers[1]);
+        if (multi) {
+            await buyer.fill("#contact","");
+            await buyer.click("#use-address");
+            if (!await buyer.evaluate("document.querySelector('#contact').validity.valueMissing && page==='address-page'"))
+                throw Error("Required delivery instruction was accepted");
+            await buyer.fill("#address","Fixture lane "+index);
+            await buyer.fill("#contact","Knock twice");
+            await buyer.matrix("customer-address");
+            await customer("use-address","quoted");
+            await buyer.matrix("customer-review");
+        } else await destination();
         await customer("submit","ordered");
         const order=await buyer.evaluate("document.querySelector('#reference').value");
         if (!/^[0-9a-f-]{36}$/.test(order)) throw Error("Missing customer reference");
         const card='[data-order="'+order+'"]';
+        async function checkCash(portal,amount,held) {
+            for (const language of ["gu","hi","en"]) {
+                await portal.locale(language);
+                if (!await portal.evaluate(`(() => {
+                    const row=document.querySelector(${literal(card+' .tone')});
+                    return t("due")!==t("heldCash") && row.querySelector("span").textContent===t("${held?"withRider":"due"}")
+                        && row.querySelector("strong").textContent==="₹${amount}"
+                        && row.classList.contains("warning")===${held && amount>0};
+                })()`)) throw Error("Incorrect cash custody or customer due");
+            }
+        }
+        const choose='[data-select="'+order+'"]';
+        if (multi) await buyer.shot("customer-received");
+        if (multi) await verifyBill("#tracking");
         await manager.focus();
         await manager.act("board");
+        await manager.click(choose);
         await manager.visible(card);
         await manager.layout();
         await shop.focus();
         await shop.act("requests");
+        if (multi) await shop.matrix("vendor-incoming");
         await shop.fill(card+" [name=minutes]","7");
         await shop.act("accept",true,card);
-        await shop.click(card+" input[type=checkbox]");
-        await shop.act("pack",true,card);
+        if (multi) {
+            await shop.shot("vendor-packing");
+            await buyer.focus();
+            await customer("refresh","tracked");
+            await buyer.visible("#cancel-order");
+            await shop.focus();
+            await shop.act("requests");
+        }
+        await checklist(shop,card,"pack",multi?2:1);
+        if (multi) await shop.shot("vendor-waiting");
         await manager.focus();
         await manager.act("board");
+        await manager.click(choose);
+        if (multi) await manager.matrix("manager-board",true);
+        await manager.evaluate(`(()=>{const select=document.querySelector("[name=rider]");
+            select.selectedIndex=1;select.dispatchEvent(new Event("change"));})()`);
         await manager.act("assign",true,card);
+        if (multi) {
+            await buyer.focus();
+            await customer("refresh","tracked");
+            if (!await buyer.evaluate("document.querySelector('#cancel-order').hidden")) throw Error("Late cancellation offered");
+            await buyer.click("#lookup");
+            await buyer.shot("customer-lookup");
+            await buyer.fill("#reference",extraOrder);
+            await customer("find","tracked");
+            await buyer.click("#cancel-order");
+            await buyer.shot("customer-confirm-cancel");
+            await buyer.click("dialog[open] #confirm");
+            await buyer.ready();
+            if (!await buyer.evaluate("tracked.state==='cancelled' && $('retry').hidden && $('retry').disabled")) throw Error("Cancellation failed");
+            await buyer.shot("customer-cancelled");
+            await buyer.click("#lookup");
+            await buyer.fill("#reference",order);
+            await customer("find","tracked");
+        }
         await shop.focus();
         await shop.act("requests");
-        await shop.click(card+" input[type=checkbox]");
-        await shop.act("release",true,card);
+        if (multi) await shop.matrix("vendor-handover");
+        await checklist(shop,card,"release",multi?2:1);
+        if (multi) await shop.shot("vendor-released");
         await rider.focus();
         await rider.act("tasks");
-        await rider.click(card+" input[type=checkbox]");
-        await rider.act("pickup",true,card);
+        if (await rider.evaluate("!!document.querySelector('.private')")) throw Error("Destination exposed before pickup");
+        if (multi) await rider.matrix("rider-pickup");
+        await checklist(rider,card,"pickup",multi?2:1);
         await rider.layout();
         if (!await rider.evaluate("document.querySelector('.private').textContent.includes("+literal("Fixture lane "+index)+")"))
             throw Error("Wrong assigned destination");
+        if (multi) {
+            await rider.matrix("rider-collection");
+            await rider.click("summary");
+            await rider.shot("rider-report-failure");
+            await rider.act("fail",true,card);
+            if (await rider.evaluate("!!document.querySelector('.private')")) throw Error("Destination retained after failure");
+            await rider.shot("rider-failed");
+            await manager.focus();
+            await manager.act("followup");
+            await manager.matrix("manager-followup",true);
+            await manager.act("reattempt",true,card);
+            await manager.act("followup");
+            if (await manager.evaluate("!!document.querySelector("+literal(card)+")")) throw Error("Stale follow-up");
+        }
         await buyer.focus();
         await customer("refresh","tracked");
+        if (multi) await buyer.matrix("customer-tracking");
         await customer("proof","proof");
         const code=await buyer.evaluate("document.querySelector('#delivery-code').textContent");
         await rider.focus();
@@ -210,25 +533,75 @@ try {
                 };
             })()`);
             await rider.click(card+' [data-action="collect"]');
+            if (!await rider.evaluate("document.querySelector('#confirm-info').textContent.includes('₹95')")) throw Error("Unconfirmed cash amount");
+            await rider.shot("rider-cash-confirmation");
             await rider.click("dialog[open] #confirm");
+            await rider.visible('[data-action="retry"]');
+            if (!await rider.evaluate(`view.textContent.includes("₹95") && view.textContent.includes(${literal(order.slice(-8).toUpperCase())})
+                && !view.querySelector(".private")`)) throw Error("Missing retry context or retained destination");
+            await rider.shot("rider-retry");
             await rider.click('[data-action="retry"]');
             await rider.ready();
             console.error("PASS lost COD acknowledgement and exact retry");
         } else await rider.act("collect",true,card);
+        if (multi) await checkCash(rider,0,false);
+        if (multi) await rider.matrix("rider-delivery-proof");
         await rider.fill(card+" [name=proof]",code);
+        if (multi) {
+            await rider.click(card+' [data-action="deliver"]');
+            await rider.click("dialog[open] #cancel");
+            await rider.ready();
+            if (!await rider.evaluate(`(() => {
+                const input=view.querySelector("[name=proof]");
+                input.focus(); expireStops($("list"),epoch);
+                return !view.querySelector(".private") && document.activeElement===input && input.value.length===6;
+            })()`)) throw Error("Refresh or cancelled confirmation interrupted active proof entry");
+        }
         await rider.act("deliver",true,card);
         await manager.focus();
         await manager.act("managerCash");
         await manager.layout();
-        await manager.act("handover",true,card);
+        if (multi) await manager.matrix("manager-cash",true);
+        if (multi) await checkCash(manager,120,true);
+        if (index===1) {
+            await manager.fill(card+" [name=actual]","70");
+            await manager.act("handover",true,card);
+            await checkCash(manager,50,true);
+        }
+        if (multi) {
+            await manager.click(card+' [data-action="handover"]');
+            await manager.visible("dialog[open]");
+            if (!await manager.evaluate(`["₹120",${literal(order.slice(-8).toUpperCase())}].every(part=>
+                document.querySelector("#confirm-info").textContent.includes(part))`)) throw Error("Incomplete cash confirmation");
+            await manager.shot("manager-confirm-cash");
+            await manager.click("dialog[open] #confirm");
+            await manager.ready();
+            await manager.shot("manager-reconciled");
+        } else await manager.act("handover",true,card);
         await rider.focus();
         await rider.act("riderCash");
         await rider.visible(card);
+        if (multi) await rider.shot("rider-cash");
+        if (index) await checkCash(rider,0,true);
         await rider.layout();
         await buyer.focus();
         await customer("refresh","tracked");
-        if (!await buyer.evaluate("document.querySelector('#tracking').textContent.includes('delivered')"))
+        if (multi) await buyer.shot("customer-delivered");
+        if (multi) await verifyBill("#tracking");
+        if (!await buyer.evaluate('$("retry").hidden && $("retry").disabled && tracked.outstandingPaise===0'))
+            throw Error("Completed order still due or retryable");
+        if (!await buyer.evaluate("document.querySelector('#tracking').textContent.toLowerCase().includes('delivered')"))
             throw Error("Customer did not see delivery");
+        if (multi) {
+            await buyer.click('[data-page="shop"]');
+            await buyer.ready();
+            await buyer.click("#destination-link");
+            await buyer.click("#remove-address");
+            await buyer.click("dialog[open] #confirm");
+            await buyer.ready();
+            if (!await buyer.evaluate("document.querySelector('#status').dataset.step==='address-removed' && !saved.length"))
+                throw Error("Saved address removal failed");
+        }
         transmit({completed:order});
         console.error("PASS same purchase: browser checkout, acceptance, packing, assignment, release, pickup, proof, collection, delivery and cash acknowledgement:",login);
     }
