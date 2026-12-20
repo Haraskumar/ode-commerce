@@ -103,7 +103,12 @@ Corrected first-send versus uncertain checkout recovery, server search and curso
 
 ## 19 December 2026 - N1A, local only
 
-On b5f816d (Helium's accepted UI batch), added [dedicated synthetic owner provisioning](LOCAL_OWNER.md), scoped area/shop setup, stable SKU and offer commands, and audited absolute stock corrections (D10c/D11). [Local evidence](TESTING.md#n1a-owner-proof) separates database persistence from disposable ordering. Independent Helium review, CSV and launch preparation remain pending. No live resources or release.
+On b5f816d (Helium's accepted UI batch), added [dedicated synthetic owner provisioning](LOCAL_OWNER.md), scoped area/shop setup, stable SKU and offer commands, and audited absolute stock corrections (D10c/D11). [Local evidence](TESTING.md#n1a-owner-proof) separates database persistence from disposable ordering. Checkpointed locally at `d46c2e8`.
+
+## 19 December 2026 - N1B (Phase 2), local only, awaiting independent review
+
+On `d46c2e8`, added [0025](../m1/migrations/0025_catalogue_import.sql) immutable business `sku.code` (`D12`), narrowly scoped `product`/`sku` metadata grants, exact-INR bulk CSV importer (`m1/catalogue_import.py`, one `owner_action` transaction on apply, read-only dry-run, explicit `--update-master`, create-only initial stock), owner physical-count helpers (`stock-add` / `stock-free` / `stock_summary`), [sample UTF-8-BOM CSV](templates/catalogue-sample.csv), [owner guide](CATALOGUE_IMPORT.md), and [integration suite](../m1/test_catalogue_import.py). Verified: `m1.test_catalogue_import` PASS, `m1.sandbox test` **153/153**, `m1.test_local_owner` PASS. Caught and fixed missing `using="provision"` on `dry_run_import` rollback and Django/psycopg raw `jsonb` string decoding in `sku_by_code()`. Phase 3 (`F-10`), commits and live hosting remain untouched pending independent review.
+
 
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

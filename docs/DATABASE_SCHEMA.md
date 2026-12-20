@@ -1,5 +1,16 @@
 # Pilot database design: from checkout to cash handover
 
+## N1B: immutable SKU codes, CSV import audit and stock reconciliation (`0025`–`0027`)
+
+[0025](../m1/migrations/0025_catalogue_import.sql) adds a nullable, case-insensitively unique, trigger-protected immutable `sku.code` (`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`), extends `ode_setup.event.action` with `'import'`, and adds `ode_setup.init_stock` and `ode_setup.stock_summary`. Forward migration [0026](../m1/migrations/0026_stock_receipts_and_guards.sql) adds append-only `ode_setup.stock_receipt` (unique on `(site_id, lower(ref))`), replaces the unguarded 4-arg functions with receipt-bound `adjust_stock(actor, site, offer, delta, ref)` and snapshot-guarded `set_free_stock(actor, site, offer, free_units, expected_ceiling, expected_committed, ref)`, revokes default `PUBLIC EXECUTE` on `ode_setup.protect_sku_code()`, and revokes unused `UPDATE(code)` on `public.sku` from `ode_provision`. Forward migration [0027](../m1/migrations/0027_variant_snapshot.sql) updates `m1_checkout_items(uuid)` so non-blank `sku.variant` is frozen into quote/order line descriptions (`Label (Variant)`) without rewriting historical records.
+
+- `ode_setup.init_stock(actor, site, offer, ceiling)`: create-only initial verified stock (`ON CONFLICT DO NOTHING`) for CSV imports — never overwrites or replenishes existing balances.
+- `ode_setup.adjust_stock(actor, site, offer, delta, ref)`: idempotently adds/subtracts newly received or damaged packs relative to the current ceiling (`ceiling = previous + delta`, rejecting `< committed`, uninitialized rows, or conflicting `ref` reuse).
+- `ode_setup.set_free_stock(actor, site, offer, free_units, expected_ceiling, expected_committed, ref)`: reconciles counted **unallocated** packs against the previously observed `(ceiling, committed)` snapshot (`ceiling = committed + free_units`), rejecting stale counts with live balances and supporting optional `ref` replay.
+- `ode_setup.stock_summary(site)`: non-PII per-offer breakdown of `accepted_open`, `delivered` and `committed` units for owner `show`.
+
+The `partner_verified_stock` cumulative-ceiling invariant from `0013`/`0020` and all historical order records remain unchanged. See [CATALOGUE_IMPORT.md](CATALOGUE_IMPORT.md) for the `100 - 20 = 80 + 50 = 130` business example.
+
 ## N1A: local owner setup and verified units
 
 Under [0013](../m1/migrations/0013_partner_receipt.sql) as revised by [0020](../m1/migrations/0020_shop_manifests.sql), `partner_verified_stock.units` is an **absolute cumulative ceiling per offer**, across sites, not the current shelf count or a delta. Free = ceiling minus original goods quantities of **every accepted, non-cancelled order**, including packed, dispatched and delivered goods. To record a recount, add newly verified uncommitted packs to that already claimed/consumed quantity. Pending or held inquiries do not claim. Cancellation releases the claim; no receipt or catalogue write replenishes it. Without a ceiling the latest positive vendor report permits an inquiry but never acceptance. Otherwise the report further caps free units; zero or no report means unavailable.

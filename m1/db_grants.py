@@ -7,7 +7,11 @@ def owner_grants(db):
     db.execute("""
         GRANT USAGE ON SCHEMA ode_setup TO ode_provision;
         GRANT INSERT(actor_id,site_id,action,reason,target_id,details) ON ode_setup.event TO ode_provision;
-        GRANT EXECUTE ON FUNCTION ode_setup.verify_stock(uuid,uuid,uuid,integer) TO ode_provision;
+        GRANT EXECUTE ON FUNCTION ode_setup.verify_stock(uuid,uuid,uuid,integer),
+            ode_setup.init_stock(uuid,uuid,uuid,integer),
+            ode_setup.adjust_stock(uuid,uuid,uuid,integer,text),
+            ode_setup.set_free_stock(uuid,uuid,uuid,integer,integer,bigint,text),
+            ode_setup.stock_summary(uuid) TO ode_provision;
         GRANT EXECUTE ON FUNCTION ode_setup.confirm_initial(uuid,bytea,bigint) TO ode_provision;
         GRANT SELECT ON partner_site,slot,policy,product,sku,offer,partner_verified_stock,
             partner_free_stock,partner_availability TO ode_provision;
@@ -18,8 +22,9 @@ def owner_grants(db):
             UPDATE(active,prep_minutes,response_minutes) ON partner_site TO ode_provision;
         GRANT INSERT(version) ON policy TO ode_provision;
         GRANT INSERT(id,zone_id,starts_at,ends_at,capacity), UPDATE(capacity) ON slot TO ode_provision;
-        GRANT INSERT(label) ON product TO ode_provision;
-        GRANT INSERT(id,product_id,pack,requires_expiry) ON sku TO ode_provision;
+        GRANT INSERT(label,category,brand,aliases,names),
+            UPDATE(label,category,brand,aliases,names) ON product TO ode_provision;
+        GRANT INSERT(id,product_id,code,pack,variant,requires_expiry) ON sku TO ode_provision;
         GRANT INSERT(sku_id,seller_id,unit_paise,mrp_paise,listed,eligible),
             UPDATE(unit_paise,mrp_paise,listed,eligible) ON offer TO ode_provision;
     """)

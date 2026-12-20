@@ -426,7 +426,7 @@ function stepper(item,qty,editable=false) {
 $("quantity-back").onclick=()=>$("quantity-dialog").close();
 async function enterQuantity(item,qty) {
     const modal=$("quantity-dialog"), input=$("quantity");
-    $("pack-name").textContent=item.name+" · "+item.pack;
+    $("pack-name").textContent=[item.name,item.variant,item.pack].filter(Boolean).join(" · ");
     input.value=qty;
     input.setCustomValidity("");
     modal.returnValue="";
@@ -477,7 +477,7 @@ async function editCart(item,quantity) {
 }
 function lineRow(item,qty,editable=false) {
     const title=group("description",el("b",(editable?"":qty+" × ")+item.name),
-        el("small",item.pack+" · "+money(item.unitPaise)));
+        el("small",[item.variant,item.pack,money(item.unitPaise)].filter(Boolean).join(" · ")));
     if (!item.feeEligible && item.feeEligible!==undefined) title.append(el("small",t("excluded")));
     if (editable) title.append(stepper(item,qty,true));
     const row=group("line",group("pict",icon("box")),title);

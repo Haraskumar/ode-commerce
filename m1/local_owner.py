@@ -149,6 +149,27 @@ def execute(line: str):
         login, *grant = args
         return workforce_admin.manage(*credentials(), action, login, invitation=invitation,
                                       role=grant[0] if grant else None, scope=UUID(grant[1]) if grant else None)
+    if action == "import":
+        from . import catalogue_import
+        if len(args) not in (3, 4, 5):
+            raise ValueError
+        seller, file_path, mode = UUID(args[0]), Path(args[1]), args[2]
+        update_master, expected_master_hash = False, None
+        if len(args) >= 4:
+            if args[3] != "--update-master":
+                raise ValueError
+            update_master = True
+        if len(args) == 5:
+            expected_master_hash = args[4]
+        if mode == "dry-run":
+            if expected_master_hash is not None:
+                raise ValueError
+            return catalogue_import.dry_run_import(seller, file_path, update_master=update_master)
+        if mode == "apply":
+            return catalogue_import.apply_import(*credentials(), seller, file_path,
+                                                 update_master=update_master,
+                                                 expected_master_hash=expected_master_hash)
+        raise ValueError
     command = provision.parse(action, args)
     return provision.run(*credentials(), command)
 
@@ -160,7 +181,11 @@ def credentials() -> tuple[str, str, str]:
 def console() -> None:
     print("Synthetic owner console. Selected site:", settings.ODE_OWNER_SITE)
     print("bootstrap/enrol/create/reinvite/status/suspend/hold-factor/hold-password LOGIN | "
-          "grant/revoke LOGIN ROLE UUID | area | slot | shop | sku | offer | stock | show | quit")
+          "grant/revoke LOGIN ROLE UUID | area | slot | shop | sku | sku-code | "
+          "sku-meta-preview CODE NAME_EN NAME_GU NAME_HI BRAND CATEGORY ALIASES | "
+          "sku-meta CODE ... HASH | offer | offer-code | stock | stock-add OFFER DELTA REF | "
+          "stock-free OFFER UNALLOCATED CEILING|none COMMITTED [REF] | "
+          "import SELLER FILE dry-run|apply [--update-master [HASH]] | show | quit")
     while True:
         line = input("owner> ").strip()
         if line == "quit":
@@ -168,7 +193,12 @@ def console() -> None:
         try:
             print(json.dumps(execute(line), default=str, ensure_ascii=False))
         except Denied as exc:
-            print("Denied:", exc.body["error"])
+            if hasattr(exc, "summary") and exc.summary:
+                print(json.dumps(exc.summary, indent=2, ensure_ascii=False))
+            elif len(exc.body) > 1:
+                print(json.dumps(exc.body, indent=2, ensure_ascii=False))
+            else:
+                print("Denied:", exc.body["error"])
         except ValueError:
             print("Invalid arguments or values. Check the local owner runbook.")
         except DatabaseError:

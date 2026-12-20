@@ -15,7 +15,9 @@ def grants(cur, actor):
 
 PROJECTION = """
     SELECT o.id AS "offerId", s.id AS "sellerId", s.label AS seller,
-           p.label AS name, k.pack, o.unit_paise AS "unitPaise",
+           CASE WHEN nullif(btrim(k.variant),'') IS NULL THEN p.label
+                ELSE p.label || ' (' || btrim(k.variant) || ')' END AS name,
+           k.pack, o.unit_paise AS "unitPaise",
            e.quantity AS "indicativeQuantity", coalesce(e.version,0) AS version
     FROM offer o JOIN seller s ON s.id=o.seller_id
     JOIN sku k ON k.id=o.sku_id JOIN product p ON p.id=k.product_id

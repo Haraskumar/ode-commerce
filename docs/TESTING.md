@@ -1,5 +1,17 @@
 # Pilot test strategy
 
+## N1B catalogue import and inventory lifecycle
+
+19 December 2026 · [Business owner guide](CATALOGUE_IMPORT.md) · [sample CSV](templates/catalogue-sample.csv) · [integration suite](../m1/test_catalogue_import.py). Baseline `d46c2e8` (N1A checkpoint). Awaiting independent review (not self-approved).
+
+| Command / environment | Observed locally |
+|---|---|
+| `.\.venv\Scripts\python.exe -m m1.test_catalogue_import` (sandboxed, 2 isolated clusters + unit tests) | **PASS** — `ParserTests` 3/3 (`0.039 s`: BOM sample 11 items, exact INR prices/rejections, duplicate/missing/unknown headers, formula prefix, row limit, invalid row 101); `persist` (`8.851 s`: vendor denied, 100-row BOM dry-run zero writes, 100-row single-MFA apply, identical repeat zero dups/stock overwrites, DB conflict on last row rolls back whole import, explicit `--update-master` rename keeps IDs, immutable `sku.code` trigger, pack edit blocked, Shop B independent price, sample CSV imported, `import`/`sku`/`offer`/`stock` audits, narrow DB role grants); `after_restart` (`4.415 s`: DB stop/start persistence, Bayad/Ode cross-site isolation); `lifecycle` (`14.651 s`: zero indicative blocks cart, missing verified stock → `stock_shortage`, gu/hi alias search, **20-unit order delivered with valid proof & cash handover**, re-import `99.50 → 105.00` preserves historical `9950` charge and does not replenish `80` free, `stock-add 50 → 150 ceiling / 130 free`, `stock-free 125 → 145 ceiling / 125 free`, concurrent acceptance vs `stock-add -90` denied, cancel restores `free=125`). Clusters `n1b-test-8ddl_8c0`, `n1b-test-hhmhxgyv` stopped. |
+| `.\.venv\Scripts\python.exe -m m1.sandbox test` (sandboxed) | **PASS — 153/153 (`212.264 s`)** with `0001`–`0025` + clean replay; cluster `tmpigr4x2dc` stopped. |
+| `.\.venv\Scripts\python.exe -m m1.test_local_owner` (unsandboxed, 2 isolated clusters) | **PASS** — N1A `setup`, `reconnect`, `restart`, `ode`, and `orders` unaffected; clusters `owner-test-kelay64w`, `owner-test-5qvm8k5x` stopped. |
+
+Note: Interactive TTY smoke of `m1.catalogue_import` CLI prompts, Excel round-trip editing, browser smokes (no UI assets changed), and live hosting/Phase 3 `F-10` were not exercised in this batch.
+
 ## N1A owner proof
 
 19 December 2026 · [Windows runbook](LOCAL_OWNER.md) · [integration runner](../m1/test_local_owner.py). Baseline b5f816d: Helium's post-fix verdict covered the prior 153 tests and four smokes, **not** this batch.

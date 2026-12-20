@@ -1,0 +1,12 @@
+﻿sku_code,name_en,name_gu,name_hi,brand,category,aliases,pack,variant,requires_expiry,selling_price_inr,mrp_inr,fee_eligible,listed,initial_verified_stock
+BASMATI-RICE-1KG,Basmati Rice,બાસમતી ચોખા,बासमती चावल,Fictional Mill,Grains,chokha|rice|basmati,1 kg,Regular,false,99.50,120.00,true,true,100
+BASMATI-RICE-5KG,Basmati Rice,બાસમતી ચોખા,बासमती चावल,Fictional Mill,Grains,chokha|rice|basmati|5kg,5 kg,Regular,false,460,520,true,true,20
+TOOR-DAL-500G,Toor Dal,તુવેર દાળ,अरहर दाल,Fictional Pulse,Pulses,tuver|toor|dal,500 g,Unpolished,false,82.50,95.00,true,true,40
+SUGAR-1KG,Sugar,ખાંડ,चीनी,Fictional Sweet,Staples,khand|sakkar|sugar|chini,1 kg,Medium Grain,false,45,50,true,true,60
+COOKING-OIL-1L,Groundnut Cooking Oil,સીંગતેલ,मूंगफली तेल,Fictional Oil,Oils,singtel|tel|oil|groundnut,1 L,Pouch,true,165,180,true,true,30
+TEA-250G,Tea,ચા,चाय,Fictional Leaf,Beverages,cha|chai|tea,250 g,Leaf,true,110,125,true,true,35
+BISCUITS-100G,Glucose Biscuits,બિસ્કિટ,बिस्किट,Fictional Bake,Snacks,biskut|biscuit|snacks,100 g,Classic,true,10,10,true,true,120
+SOAP-100G,Bath Soap,સાબુ,साबुन,Fictional Care,Personal Care,sabun|soap|nahvanu,100 g,Neem,false,35,40.00,true,true,80
+TOOTHPASTE-100G,Toothpaste,ટૂથપેસ્ટ,टूथपेस्ट,Fictional Care,Personal Care,paste|manjan|dant,100 g,Mint,true,62.50,70,true,true,50
+SHAMPOO-180ML,Shampoo,શૅમ્પૂ,शैम्पू,Fictional Care,Personal Care,shampoo|hair|kesh,180 ml,Anti-Dandruff,true,120.00,145.00,true,true,25
+DETERGENT-500G,Detergent Powder,ડિટર્જન્ટ પાવડર,डिटर्जेंट पाउडर,Fictional Wash,Household,surf|washing|kapda|detergent,500 g,Lemon,false,55,65,true,true,45
