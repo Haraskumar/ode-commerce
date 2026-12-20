@@ -412,13 +412,23 @@ try {
         } else await edit(offers[1]);
         if (multi) {
             await buyer.fill("#contact","");
-            await buyer.click("#use-address");
+            await buyer.click("#use-once");
             if (!await buyer.evaluate("document.querySelector('#contact').validity.valueMissing && page==='address-page'"))
                 throw Error("Required delivery instruction was accepted");
             await buyer.fill("#address","Fixture lane "+index);
             await buyer.fill("#contact","Knock twice");
             await buyer.matrix("customer-address");
-            await customer("use-address","quoted");
+            // Editing a saved address replaces #use-address with #saved-actions (never silently overwrites).
+            if (!await buyer.evaluate("document.querySelector('#use-address').hidden && !document.querySelector('#saved-actions').hidden"))
+                throw Error("Edited saved address did not replace default submit with explicit choices");
+            // Pressing Enter on the form (default submit) must also refuse to silently overwrite.
+            await buyer.evaluate("document.querySelector('#address-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
+            await buyer.click("#update-saved");
+            await buyer.visible("dialog[open]");
+            await buyer.click("dialog[open] #confirm");
+            await buyer.ready();
+            if (!await buyer.evaluate("page==='review' && document.querySelector('#status').dataset.step==='quoted'"))
+                throw Error("Explicit saved address update did not issue a fresh quote");
             await buyer.matrix("customer-review");
         } else await destination();
         await customer("submit","ordered");

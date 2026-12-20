@@ -1,5 +1,39 @@
 # Pilot test strategy
 
+## N1B + N1C Astra-review corrections (`0026`–`0027`)
+
+19 December 2026 · Baseline `d46c2e8` (uncommitted, awaiting independent delta review; not self-approved). Migrations `0026_stock_receipts_and_guards` and `0027_variant_snapshot` add durable `ode_setup.stock_receipt` (`(site_id, lower(ref))`), snapshot-guarded `stock-free`, trigger/grant tightening, and variant-preserving line descriptions.
+
+| Check | Coverage type | Result |
+|---|---|---|
+| `.\.venv\Scripts\python.exe -m m1.sandbox test` (sandboxed) | Real Django + PostgreSQL `0001`–`0027` + replay | **PASS — `158/158` (`119.689 s`)** (cluster `tmp04hqeias` stopped). Includes `ServiceAreaTests` (`5/5`, incl. `test_n1b05_variants_distinct_across_quote_order_vendor_and_pickup`). Standalone `m1.test_catalogue_import` is separate. |
+| `.\.venv\Scripts\python.exe -m m1.test_catalogue_import` (sandboxed) | Standalone real PostgreSQL (`2` clusters + unit tests) | **PASS** — `ParserTests` `4/4` (`0.119 s`: BOM sample, exact INR, headers/dups/formulas, N1B-03 `Aß`/`Aı`/`ASS`/`AI`, N1B-04 `"9"9.50`, unclosed `"100`, 131073-char field, bounded read `MAX_BYTES+1`, malformed last row); `persist` (`8.426 s`: master plan hash, audit scope, grants incl. `protect_sku_code` & `UPDATE(code)` revoked); `after_restart` (`4.068 s`: cross-site stale master revert guard & receipt site isolation); `lifecycle` (`14.449 s`: N1B-01 `145+50=195` replay/distinct `245`/late replay/conflict/negative delta/rollback/2-thread race, N1B-02 stale recount `145/20/125` vs `145/25/120`, cancel, competing `stock-add`, optional `ref` replay). Clusters `n1b-test-3dscbh_9`, `n1b-test-p2wd1ktw` stopped. |
+| `.\.venv\Scripts\python.exe -m m1.test_local_owner` (unsandboxed) | Standalone real PostgreSQL (`2` clusters) | **PASS** (`setup`, `reconnect`, `restart`, `ode`, `orders`; clusters `owner-test-e1ob35t3`, `owner-test-nizwd8hd` stopped). |
+| `.\.venv\Scripts\python.exe -m m1.sandbox restore-drill` (sandboxed) | Real `pg_dump`/`pg_restore` `0001`–`0027` + replay | **PASS** (cluster `tmppcr0anxr` stopped) — COD `9500/9000/500`, workforce keys/audit preserved, sessions/grants quarantined. |
+| `.\.venv\Scripts\python.exe .tmp\n1bc-review\verify_upgrade_and_restore.py` (sandboxed) | Populated `0025 → 0026 → 0027` + replay + fenced `pg_dump`/`pg_restore` | **PASS** (`dump_bytes=278972`, cluster `upg-jcbh1_fg` stopped) — old 4-arg functions dropped, `protect_sku_code()`/`UPDATE(code)` revoked, `m1_checkout_items` returns `"Bath Soap (Neem)"`, post-restore `adjust_stock` replay returns `("replayed", true, 195, 195)`, conflicting delta returns `("conflict", false)`. |
+| `m1.sandbox browser-smoke` (unsandboxed, `.tmp/helium-n1c-harness` on `58765`/`58766`) | Real Chrome + disposable Django/PostgreSQL | **PASS** (cluster `tmpxb8uo0ik` stopped). |
+| `m1.sandbox operator-smoke` (unsandboxed, `.tmp/helium-n1c-harness` on `58765`/`58766`) | Real Chrome + disposable Django/PostgreSQL (4 portals) | **PASS** (cluster `tmpl9uz_9ez` stopped) — 3 purchases, exact COD close, cancellation, edited saved-address safety. |
+| `node .tmp\n1bc-review\verify_n1c_browser.mjs` (unsandboxed) | Real Chrome + live `m1/web_assets/` (**mock API fault injection**) | **`PASS_N1BC_BROWSER_FAULTS`** — N1B-05 cart variant, N1C-01 (use-once kept during pending recovery, cleared on success), N1C-02 (`save-new` UUID reuse on lost reply, new UUID on changed input), N1C-03 (`A→B→Back` restores A with zero PUT, landmark/contact shown in confirm dialog), N1C-04 (disabled startup skips `/v1/catalogue`, definitive rejection + failed refresh exits `pending`, ambiguous retains key, no plaintext address in `sessionStorage`). |
+| `node --check` (`demo.js`, `customer-words.js`, `workforce.js`, `operator-smoke.mjs`, `browser-smoke.mjs`) | Static JS syntax | **PASS** (exit `0`). |
+
+Gaps: interactive TTY rehearsal of new console prompts, Excel round-trip editing, physical Android devices, screen readers, native Gujarati/Hindi review, off-site backups, and live TLS/hosting remain unverified. Mock-only browser fault injection (`verify_n1c_browser.mjs`) is distinct from the real Django/PostgreSQL smokes above.
+
+## N1C service areas and saved-address safety (F-10)
+
+19 December 2026 · [API contract](API_SPEC.md#customer-destinations-and-same-seller-carts) · [service-area suite](../m1/test_service_areas.py) · screenshots in `.tmp/helium-n1c-shots/`. Baseline `d46c2e8` plus uncommitted N1B work preserved. Awaiting independent Astra review (not self-approved). No new migrations or dependencies.
+
+| Command / environment | Observed locally |
+|---|---|
+| `.\.venv\Scripts\python.exe -m m1.sandbox test` (sandboxed) | **156/157 (`183.254 s`)** with `0001`–`0025` + replay (cluster `tmpyx8e0meq` stopped). Sole failure was `test_service_areas.py` line 172 asserting `401` with a pre-logout CSRF token (`403`). |
+| `.\.venv\Scripts\python.exe -m m1.sandbox test --match ServiceArea` (sandboxed, after fixing step 8) | **PASS — 4/4 (`1.829 s`)** (cluster `tmp_dbr3zjt` stopped): `GET /v1/site` identifier vs display + inactive/missing site, unsupported/disabled/cross-site rejections (`409`), cross-site cart/quote isolation without silent reassignment, use-once/save-new/update/delete, immutable order snapshot, clock expiry with valid CSRF (`401`), logout stale CSRF (`403`), logout refreshed CSRF (`401`). The other 153 tests were unchanged from the `156/157` run. |
+| `.\.venv\Scripts\python.exe -m m1.test_catalogue_import` (sandboxed, post-N1C edits) | **PASS** — N1B catalogue import and inventory lifecycle unaffected. |
+| `node .tmp/helium-n1c-shots/verify_n1c_browser.mjs` (unsandboxed, live `m1/web_assets/` with synthetic mock API) | **PASS_N1C_BROWSER_MATRIX** — Bayad, Ode, disabled area, cancel edit, default-submit block, use-once, save-new, confirm-update across `320/360/390/1280 px` × `en/gu/hi`. 10 PNGs visually checked in `.tmp/helium-n1c-shots/` (no clipping or overlap). |
+| `m1.sandbox browser-smoke` (unsandboxed, `.tmp/helium-n1c-harness` on `58765`/`58766`) | **PASS** (cluster `tmpslo2xfgn` stopped) — 1,004 partner offers, CSRF denials, godown + partner checkout, lost reply recovery, logout. |
+| `m1.sandbox operator-smoke` (unsandboxed, `.tmp/helium-n1c-harness` on `58765`/`58766`) | **PASS** (cluster `tmpj6b3vsq1` stopped) — four portals, narrow viewports, edited saved address replaces `#use-address` with `#saved-actions`, dispatched form `submit` does not overwrite, explicit `#update-saved` confirmation issues fresh quote, three purchases with authenticated custody, exact COD close, one cancellation. |
+| `node --check` (`demo.js`, `customer-words.js`, `operator-smoke.mjs`, `browser-smoke.mjs`) | **PASS** (exit 0). |
+
+Note: `browser-smoke` and `operator-smoke` used isolated alternate-port harness copies (`58765`/`58766`) to leave pre-existing listeners untouched. On a disabled area (`ode-disabled-area-en-390.png`), text inputs remain editable while submit is disabled and the server still enforces `409`. Physical devices, screen readers, live hosting, and interactive Gujarati copy review remain unverified.
+
 ## N1B catalogue import and inventory lifecycle
 
 19 December 2026 · [Business owner guide](CATALOGUE_IMPORT.md) · [sample CSV](templates/catalogue-sample.csv) · [integration suite](../m1/test_catalogue_import.py). Baseline `d46c2e8` (N1A checkpoint). Awaiting independent review (not self-approved).

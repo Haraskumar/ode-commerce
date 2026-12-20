@@ -3,7 +3,8 @@ const main = document.querySelector("main");
 const pendingKey = "ode.pendingCheckout";
 const addressFields = ["address","landmark","contact","locality"];
 let csrf, challenge, siteId, checkoutScope, cart, quote, key, orderedId, tracked, proofTimer;
-let destinationId, destinationVersion, destination, saved = [], addressOrigin;
+let siteActive = true, serviceAreas = [], otherAreaCount = 0;
+let destinationId, destinationVersion, destination, committedDestination = null, pendingSaveNew = null, saved = [], addressOrigin;
 let resumeCart, nextCart, previousCarts=false;
 let catalogue = [], filter = "all", page, busy = false, focusAfter, statusTimer;
 let cursors={}, searchTimer, searchVersion=0;
@@ -33,6 +34,12 @@ function status(step="",label="",error=false) {
 function show(id) {
     clearTimeout(searchTimer);
     searchVersion++;
+    if (page==="address-page" && id!=="address-page") {
+        // Leaving the address editor by any route (Back, Shop, Cart, Orders) discards unconfirmed draft edits.
+        pendingSaveNew=null;
+        destination=committedDestination;
+        chooseAddress(committedDestination);
+    }
     if (page==="review" && id!=="pending") discardQuote();
     clearProof();
     for (const section of main.querySelectorAll(":scope > section")) section.hidden = section.id!==id;
@@ -107,6 +114,7 @@ function localize() {
     $("send").textContent=t(challenge?"resend":"send");
     $("use-address").textContent=t(addressOrigin==="basket"?"review":"useAddress");
     if ($("saved-address").options.length) $("saved-address").options[0].text=t("newAddress");
+    renderSiteRegion();
     renderCartLink();
 }
 $("language").onchange=()=>run(async()=>{
@@ -157,8 +165,41 @@ $("verification").onsubmit=event=>{
         await enableShopping();
     });
 };
+function areaReady() {
+    return Boolean(siteActive && serviceAreas.length);
+}
+async function refreshAreaAndAddresses() {
+    await loadSite();
+    await loadAddresses();
+}
+async function loadSite() {
+    const info=await api("/v1/site?siteId="+encodeURIComponent(siteId));
+    siteActive=Boolean(info.active);
+    serviceAreas=Array.isArray(info.areas)?info.areas:[];
+    renderSiteRegion();
+    syncLocalitySelect(destination?.locality);
+    syncAddressActions();
+}
+function areaDisplay(area) {
+    if (!area) return t("region");
+    return area.district ? area.village+" · "+area.district : area.label;
+}
+function renderSiteRegion() {
+    $("hero-region").textContent=serviceAreas.length ? areaDisplay(serviceAreas[0]) : t("areaUnavailable");
+    $("area-disabled-note").hidden=serviceAreas.length>0;
+}
+function syncLocalitySelect(selectedId) {
+    const select=$("locality");
+    select.replaceChildren(...serviceAreas.map(a=>new Option(a.label,a.id)));
+    if (selectedId && serviceAreas.some(a=>a.id===selectedId)) select.value=selectedId;
+    else if (serviceAreas.length) select.value=serviceAreas[0].id;
+    const chosen=serviceAreas.find(a=>a.id===select.value);
+    $("locality-note").textContent=chosen ? [chosen.district,chosen.state].filter(Boolean).join(" · ") : "";
+}
 async function enableShopping(openCarts) {
+    pendingSaveNew=null;
     siteId=(await api("/demo/site")).siteId;
+    await loadSite();
     await loadAddresses();
     let pending;
     try { pending=JSON.parse(sessionStorage.getItem(pendingKey)); }
@@ -174,6 +215,13 @@ async function enableShopping(openCarts) {
         return;
     }
     sessionStorage.removeItem(pendingKey);
+    if (!areaReady()) {
+        catalogue=[];
+        cursors={};
+        show("shop");
+        status("areaUnavailable","areaUnavailable",true);
+        return;
+    }
     await cartChoice(openCarts ?? await api("/v1/carts?limit=1"));
     show("shop");
     await browse();
@@ -230,67 +278,177 @@ function renderCartChoice() {
 }
 async function loadAddresses() {
     let after=null;
-    saved=[];
+    const all=[];
     do {
         const data=await api("/v1/addresses"+(after?"?after="+encodeURIComponent(after):""));
         checkoutScope=data.checkoutScope;
-        saved.push(...data.addresses.filter(a=>a.siteId===siteId));
+        all.push(...data.addresses);
         after=data.next;
     } while (after);
-    chooseAddress(null);
+    const areaIds=new Set(serviceAreas.map(a=>a.id));
+    saved=all.filter(a=>a.siteId===siteId && areaIds.has(a.locality));
+    otherAreaCount=all.length-saved.length;
+    $("other-area-note").hidden=!otherAreaCount;
+    const keep=destination && destination.siteId===siteId && areaIds.has(destination.locality) ? destination : null;
+    committedDestination=keep;
+    chooseAddress(keep);
+}
+function formatAddressOption(a) {
+    const area=serviceAreas.find(item=>item.id===a.locality);
+    return a.address+" · "+(area?area.label:a.locality);
+}
+function formatFullAddress(a) {
+    return [
+        formatAddressOption(a),
+        t("landmark")+": "+(a.landmark || "—"),
+        t("contact")+": "+(a.contact || "—"),
+    ].join("\n");
 }
 function chooseAddress(value) {
     destination=value;
     destinationId=value?.addressId ?? crypto.randomUUID();
     destinationVersion=value?.version ?? 0;
+    $("house").value="";
     for (const field of addressFields) {
-        $(field).value=value?.[field] ?? (field==="locality"?"synthetic-ode":"");
+        if (field==="locality") syncLocalitySelect(value?.locality);
+        else $(field).value=value?.[field] ?? "";
         $(field).setCustomValidity("");
     }
-    $("remember").checked=Boolean(value?.saved);
+    $("house").setCustomValidity("");
+    $("remember").checked=false;
     $("saved-address").replaceChildren(new Option(t("newAddress"),""),
-        ...saved.map(a=>new Option(a.address+" · "+a.locality,a.addressId)));
+        ...saved.map(a=>new Option(formatAddressOption(a),a.addressId)));
     $("saved-address").value=value?.saved ? destinationId : "";
     $("saved-label").hidden=!saved.length;
     $("remove-address").hidden=!value?.saved;
+    $("other-area-note").hidden=!otherAreaCount;
+    syncAddressActions();
 }
-$("saved-address").onchange=()=>chooseAddress(saved.find(a=>a.addressId===$("saved-address").value));
+$("saved-address").onchange=()=>chooseAddress(saved.find(a=>a.addressId===$("saved-address").value) || null);
+$("locality").onchange=()=>syncLocalitySelect($("locality").value);
 function editAddress(origin) {
     addressOrigin=origin;
+    committedDestination=destination;
     $("use-address").textContent=t(origin==="basket"?"review":"useAddress");
+    syncAddressActions();
     show("address-page");
 }
 action("destination-link",()=>editAddress("shop"));
 action("address-back",()=>show(addressOrigin));
 action("remove-address",async()=>{
-    if (!await confirmAction("remove",destination.address)) return;
+    if (!await confirmAction("remove",destination.address+"\n"+t("updateHelp"))) return;
     await api("/v1/addresses/"+destinationId,{expectedVersion:destinationVersion},{},"DELETE");
     saved=saved.filter(a=>a.addressId!==destinationId);
+    if (committedDestination?.addressId===destinationId) committedDestination=null;
+    pendingSaveNew=null;
     chooseAddress(null);
     status("address-removed","removed");
 });
+function composedAddress() {
+    const house=$("house").value.trim(), street=$("address").value.trim();
+    return house ? house+", "+street : street;
+}
+function addressFormData() {
+    const data={
+        address:composedAddress(),
+        landmark:$("landmark").value.trim(),
+        contact:$("contact").value.trim(),
+        locality:$("locality").value.trim(),
+    };
+    return {...data,siteId};
+}
 function addressData() {
-    const data=Object.fromEntries(addressFields.map(id=>[id,$(id).value.trim()]));
-    return {...data,siteId,saved:$("remember").checked};
+    return {...addressFormData(),saved:Boolean(destination?.saved ? true : $("remember").checked)};
+}
+function addressFieldsChanged() {
+    if (!destination) return true;
+    const current=addressFormData();
+    return ["address","landmark","contact","locality","siteId"].some(k=>destination[k]!==current[k]);
 }
 function addressChanged() {
-    return !destination || Object.entries(addressData()).some(([k,v])=>destination[k]!==v);
+    return !destination || addressFieldsChanged() || (!destination.saved && Boolean($("remember").checked));
 }
-$("address-form").onsubmit=event=>{
-    event.preventDefault();
-    run(async()=>{
-        const data=addressData();
-        if (!data.address || !data.contact || !data.locality) throw {code:"invalidInput"};
-        if (addressChanged()) {
-            const result=await api("/v1/addresses/"+destinationId,{...data,expectedVersion:destinationVersion},{},"PUT");
-            saved=saved.filter(a=>a.addressId!==destinationId);
-            destination={...data,...result};
-            if (data.saved) saved.push(destination);
-            chooseAddress(destination);
-        }
+function syncAddressActions() {
+    const unavailable=!siteActive || !serviceAreas.length;
+    $("destination").disabled=unavailable;
+    $("use-address").disabled=unavailable;
+    $("area-disabled-note").hidden=!unavailable;
+    if (unavailable) {
+        $("saved-actions").hidden=true;
+        $("remember-wrap").hidden=true;
+        return;
+    }
+    const editingSaved=Boolean(destination?.saved && addressFieldsChanged());
+    $("saved-actions").hidden=!editingSaved;
+    $("use-address").hidden=editingSaved;
+    $("remember-wrap").hidden=Boolean(destination?.saved);
+}
+for (const id of ["house","address","landmark","contact","locality","remember"]) {
+    $(id).addEventListener("input",syncAddressActions);
+    $(id).addEventListener("change",syncAddressActions);
+}
+async function submitAddress(mode) {
+    if (!siteActive || !serviceAreas.length) throw {code:"areaUnavailable"};
+    if (!$("address-form").reportValidity()) return;
+    const data=addressFormData();
+    if (!data.address || !data.contact || !data.locality) throw {code:"invalidInput"};
+    if (data.address.length>240) throw {code:"addressTooLong"};
+    if (!serviceAreas.some(a=>a.id===data.locality)) throw {code:"unserved_locality"};
+
+    if (mode==="default" && destination?.saved && addressFieldsChanged()) {
+        syncAddressActions();
+        focusAfter=$("use-once");
+        status("choose-mode","chooseSaveMode",true);
+        return;
+    }
+    if (mode==="default" && destination?.saved && !addressFieldsChanged()) {
+        committedDestination=destination;
         if (addressOrigin==="basket") await reviewOrder();
         else show("shop");
-    });
+        return;
+    }
+    let targetId=destinationId, expectedVersion=destinationVersion, remember=false;
+    if (mode==="once") {
+        targetId=crypto.randomUUID(); expectedVersion=0; remember=false;
+    } else if (mode==="new") {
+        const signature=JSON.stringify([checkoutScope,siteId,data.locality,data.address,data.landmark,data.contact]);
+        if (pendingSaveNew && pendingSaveNew.signature===signature) targetId=pendingSaveNew.targetId;
+        else {
+            targetId=crypto.randomUUID();
+            pendingSaveNew={signature,targetId};
+        }
+        expectedVersion=0; remember=true;
+    } else if (mode==="update") {
+        if (!await confirmAction("updateAddress",formatFullAddress(destination)+"\n→\n"+formatFullAddress(data)+"\n"+t("updateHelp"))) return;
+        targetId=destinationId; expectedVersion=destinationVersion; remember=true;
+    } else {
+        targetId=destinationId; expectedVersion=destinationVersion; remember=$("remember").checked;
+    }
+    const payload={...data,saved:remember};
+    let result;
+    try {
+        result=await api("/v1/addresses/"+targetId,{...payload,expectedVersion},{},"PUT");
+    } catch (error) {
+        if (["unserved_locality","refresh_slot"].includes(error.code)) {
+            try { await refreshAreaAndAddresses(); } catch { /* Preserve the server rejection message. */ }
+        }
+        throw error;
+    }
+    pendingSaveNew=null;
+    const nextDestination={...payload,...result};
+    if (remember) saved=saved.filter(a=>a.addressId!==targetId);
+    if (remember) saved.push(nextDestination);
+    destination=committedDestination=nextDestination;
+    chooseAddress(destination);
+    if (addressOrigin==="basket") await reviewOrder();
+    else show("shop");
+}
+action("use-once",()=>submitAddress("once"));
+action("save-new",()=>submitAddress("new"));
+action("update-saved",()=>submitAddress("update"));
+$("address-form").onsubmit=event=>{
+    event.preventDefault();
+    run(()=>submitAddress("default"));
 };
 
 const sellerKey = item => item.sellerId ?? "godown";
@@ -302,6 +460,13 @@ function renderCartLink() {
 }
 async function browse(append=false,version=++searchVersion) {
     clearTimeout(searchTimer);
+    if (!areaReady()) {
+        catalogue=[];
+        cursors={};
+        renderShopping();
+        status("areaUnavailable","areaUnavailable",true);
+        return;
+    }
     const q=$("query").value.trim();
     const sources=filter==="all"?["partner","godown"]:[filter];
     const items=append?[...catalogue]:[], next={};
@@ -537,10 +702,18 @@ function discardQuote() {
     $("retry").disabled=$("retry").hidden=true;
 }
 async function reviewOrder() {
+    if (!areaReady()) throw {code:"areaUnavailable"};
     if (addressChanged()) return editAddress("basket");
     if (!packs() || cart.estimate.payablePaise==null || cart.estimate.requiresConsolidation) return;
-    quote=await api("/v1/address-quotes",{cartId:cart.cartId,cartVersion:cart.cartVersion,
-        addressId:destinationId,addressVersion:destinationVersion,delivery:"immediate",locality:destination.locality});
+    try {
+        quote=await api("/v1/address-quotes",{cartId:cart.cartId,cartVersion:cart.cartVersion,
+            addressId:destinationId,addressVersion:destinationVersion,delivery:"immediate",locality:destination.locality});
+    } catch (error) {
+        if (["unserved_locality","refresh_slot"].includes(error.code)) {
+            try { await refreshAreaAndAddresses(); } catch { /* Preserve quote rejection message. */ }
+        }
+        throw error;
+    }
     key=crypto.randomUUID();
     $("retry").disabled=$("retry").hidden=true;
     show("review");
@@ -553,7 +726,9 @@ function renderReview() {
     bill.replaceChildren(labelled("store",quote.items[0].seller),
         group("",...quote.items.map(line=>lineRow(line,line.quantity))),
         group("row",labelled("pin",t("deliverTo")),control("change",()=>editAddress("basket"),"light")),
-        el("p",[destination.address,destination.landmark,destination.locality,destination.contact].filter(Boolean).join(" · ")),
+        el("p",[destination.address,destination.landmark,
+            (serviceAreas.find(a=>a.id===destination.locality)?.label || destination.locality),
+            destination.contact].filter(Boolean).join(" · ")),
         totals(quote,true));
     if (quote.prepEstimateMinutes) bill.append(labelled("clock",prep(quote)));
     if (quote.notice) bill.append(el("p",quote.delayNotices?.[lang] || quote.notice,"note"));
@@ -590,19 +765,32 @@ async function submit() {
         if (![400,401,404].includes(error.httpStatus) && !["order_restricted","active_order_limit","address_required",
             "cart_consumed","key_conflict","refresh_quote","refresh_stock","refresh_slot","refresh_cart",
             "godown_consolidation_required"].includes(error.code)) throw error;
-        // A definitive rejection invalidates this intent. Never auto-submit a new quote.
+        // A definitive rejection invalidates this intent. Exit pending BEFORE optional refresh
+        // so a failed metadata/catalogue refresh never traps the user on the pending screen.
         sessionStorage.removeItem(pendingKey);
         discardQuote();
         cart=null;
         if (error.httpStatus===401) { location.reload(); return; }
+        const rejection=words[error.code]?error.code:"refresh_quote";
         show("shop");
-        await browse();
-        status("refresh-required",words[error.code]?error.code:"refresh_quote",true);
+        status("refresh-required",rejection,true);
+        try {
+            if (error.code==="refresh_slot") await refreshAreaAndAddresses();
+            if (areaReady()) await browse();
+        } catch {
+            // Optional post-rejection refresh failed; keep shop view and definitive rejection notice.
+        }
+        status("refresh-required",rejection,true);
         return;
     }
     orderedId=receipt.orderId;
     $("reference").value=orderedId;
     sessionStorage.removeItem(pendingKey);
+    // Clear a use-once destination only after order confirmation so the next cart cannot silently reuse it.
+    if (destination && !destination.saved) {
+        destination=committedDestination=null;
+        chooseAddress(null);
+    }
     // Keep just the original key and quote for explicit replay until another review.
     $("bill").replaceChildren();
     cart=null;

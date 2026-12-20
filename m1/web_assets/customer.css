@@ -72,6 +72,9 @@ main:has(#shop:not([hidden]) #bar:not([hidden])) { padding-bottom:0 }
 #status.error { position:sticky; top:4px; z-index:3 }
 #status[data-step=working] { position:fixed; top:10px; width:max-content; max-width:90vw; inset-inline:0; z-index:4 }
 #address-page .row h1,#review .row h1 { flex:1 }
+.saved-actions { padding-top:6px; border-top:1px solid var(--line) }
+.saved-actions button { width:100% }
+#locality-note:empty { display:none }
 #order-detail h2 { font-variant-numeric:tabular-nums }
 @media(max-width:410px) {
     .top { gap:4px }

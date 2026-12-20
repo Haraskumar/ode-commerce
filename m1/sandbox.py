@@ -101,7 +101,7 @@ def main():
         env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo","restore-drill") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
                "m1.test_packing", "m1.test_delivery", "m1.test_vendor", "m1.test_partner",
-               "m1.test_direct", "m1.test_addresses","m1.test_batch","m1.test_workforce"] if args.action == "test" else ["m1.fixture"]
+               "m1.test_direct", "m1.test_addresses","m1.test_batch","m1.test_workforce","m1.test_service_areas"] if args.action == "test" else ["m1.fixture"]
         if args.action in ("direct-demo","restore-drill"):
             cmd = ["m1.direct_fixture"]
         if args.action == "partner-demo":

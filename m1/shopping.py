@@ -23,6 +23,34 @@ def customer(cur, actor):
     return record
 
 
+def parse_area(locality: str) -> dict:
+    """Keep stable zone.locality identifier distinct from display components (no schema expansion)."""
+    parts = [p.strip() for p in locality.split(",") if p.strip()]
+    if len(parts) >= 3:
+        village, district, state = parts[0], parts[1], ", ".join(parts[2:])
+        label = f"{village}, {district}"
+    elif len(parts) == 2:
+        village, district, state = parts[0], parts[1], ""
+        label = f"{village}, {district}"
+    else:
+        village, district, state = locality, "", ""
+        label = locality
+    return {"id": locality, "locality": locality, "village": village,
+            "district": district, "state": state, "label": label}
+
+
+def site_area(site_id):
+    with connection.cursor() as cur:
+        row = first(cur, """SELECT t.id, t.zone_id, z.locality, z.active
+            FROM site t JOIN zone z ON z.id=t.zone_id JOIN seller s ON s.id=t.seller_id
+            WHERE t.id=%s AND s.own_stock""", (site_id,))
+        if not row:
+            raise Denied(404, "not_found")
+        active = bool(row["active"])
+        areas = [parse_area(row["locality"])] if active else []
+        return {"siteId": row["id"], "zoneId": row["zone_id"], "active": active, "areas": areas}
+
+
 def service_site(cur, site_id, *, owned_cart=False):
     site = first(cur, """
         SELECT t.id, t.zone_id, z.locality FROM site t JOIN zone z ON z.id=t.zone_id

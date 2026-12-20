@@ -188,6 +188,12 @@ def page_size(params):
 
 
 @api("GET", private=False, query=True)
+def site_info(request, _actor, _clock):
+    params = query_fields(request, {"siteId"})
+    return 200, shopping.site_area(identifier(params.get("siteId")))
+
+
+@api("GET", private=False, query=True)
 def catalogue(request, _actor, clock, offer_id=None, categories=False):
     allowed = {"siteId", "lang", "source"}
     if not offer_id:
@@ -568,6 +574,7 @@ urlpatterns = [
     path("v1/auth/customer/challenges", login_challenge),
     path("v1/auth/customer/verify", login_verify),
     path("v1/auth/logout", sign_out),
+    path("v1/site", site_info),
     path("v1/catalogue", catalogue),
     path("v1/catalogue/categories", catalogue, {"categories": True}),
     path("v1/catalogue/<str:offer_id>", catalogue),
