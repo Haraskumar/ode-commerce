@@ -24,7 +24,7 @@ from .partner_fixture import PartnerJourney
 from .packing_fixture import staff
 from .vendor_fixture import Shop
 from .identity import local_enabled
-from .web_config import ORIGIN
+from .web_config import ORIGIN, PORT
 
 
 class DemoServer(WSGIServer):
@@ -131,7 +131,7 @@ def main():
 
     with tempfile.TemporaryDirectory(dir=".tmp") as tmp:
         context, pin = tls_context(Path(tmp))
-        with make_server("127.0.0.1", 8765, wrapped, server_class=DemoServer, handler_class=QuietHandler) as server:
+        with make_server("127.0.0.1", PORT, wrapped, server_class=DemoServer, handler_class=QuietHandler) as server:
             server.socket = context.wrap_socket(server.socket, server_side=True)
             print(f"Fictional OTP browser demo: {ORIGIN}/ (Ctrl+C to stop)", flush=True)
             if "--smoke" not in sys.argv:
@@ -145,6 +145,7 @@ def main():
             try:
                 # Browser process receives no database credentials or login key.
                 safe_env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("ODE_", "PG"))}
+                safe_env["ODE_DEMO_PORT"] = str(PORT)
                 if two_shops:
                     # The separate worker is in-process staff only and cannot serve browser requests.
                     # No admin/seed credential, sessions or proof codes are passed to the driver.

@@ -42,7 +42,7 @@ def lead(terms):
 REQUEST = """
     SELECT p.id,p.state,p.fulfilment_version,r.seller_id,r.offer_id,r.site_id,r.respond_by,
            q.zone_id,s.starts_at,s.ends_at,l.product_label,l.pack_label,g.issuer_label,c.unit_paise,
-           d.outcome,d.ready_at,d.delivery_eta,d.hold_detail
+           d.outcome,d.ready_at,d.delivery_eta,d.hold_detail,d.happened_at
     FROM partner_request r JOIN purchase p ON p.id=r.order_id JOIN quote q ON q.id=p.quote_id
     JOIN slot s ON s.id=q.slot_id JOIN order_line l ON l.order_id=p.id AND l.offer_id=r.offer_id
     JOIN seller_group g ON g.id=l.group_id JOIN charge c ON c.line_id=l.id AND c.revision_id=p.effective_revision_id
@@ -86,18 +86,18 @@ def project_items(lines):
 @transaction.atomic
 def queue(actor, after, clock, exceptions=False):
     with connection.cursor() as cur:
+        now = clock()
         if exceptions:
             from .packing import visibility
             scope, params = visibility(cur, actor, "manager")
             where = """ WHERE p.state='received' AND
                 (d.outcome <> 'accepted' OR (d.order_id IS NULL AND r.respond_by<=%s))""" + scope
-            params = [clock(), *params]
+            params = [now, *params]
         else:
             where = " WHERE r.seller_id=ANY(%s) AND p.state<>'cancelled'"
             params = [vendor.grants(cur, actor)]
         page = rows(cur, REQUEST + where + " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",
                     (*params, after, after))
-        now = clock()
         contents = goods(cur,[row["id"] for row in page[:50]])
         requests = []
         for row in page[:50]:
@@ -107,8 +107,11 @@ def queue(actor, after, clock, exceptions=False):
             result.update(project_items(contents[str(row["id"])]))
             if row["ready_at"]:
                 result.update(readyEstimate=row["ready_at"],deliveryEstimate=row["delivery_eta"])
-            if exceptions and row["hold_detail"]:
-                result["holdDetail"] = row["hold_detail"]
+            if exceptions:
+                since = row["happened_at"] or row["respond_by"]
+                result.update(decidedAt=row["happened_at"], elapsedSeconds=max(0, int((now-since).total_seconds())))
+                if row["hold_detail"]:
+                    result["holdDetail"] = row["hold_detail"]
             requests.append(result)
         return {"requests":requests,"next":page[49]["id"] if len(page)>50 else None}
 

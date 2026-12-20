@@ -24,7 +24,7 @@ from . import workforce_admin
 from .browser_demo import DemoServer, QuietHandler, tls_context
 from .checkout import Denied
 from .fixture import NOW
-from .web_config import ORIGIN
+from .web_config import CUSTOMER_AUTHORITY, CUSTOMER_PORT, ORIGIN, PORT
 
 
 def serve(folder, customer_site=None):
@@ -37,8 +37,8 @@ def serve(folder, customer_site=None):
             raise SystemExit("Unsafe customer listener configuration")
         settings.ALLOWED_HOSTS = ["localhost"]
         settings.ODE_DEMO_SITE = customer_site
-        LoopbackBoundary.authority = "localhost:8766"
-        LoopbackBoundary.origin = "https://localhost:8766"
+        LoopbackBoundary.authority = CUSTOMER_AUTHORITY
+        LoopbackBoundary.origin = "https://" + CUSTOMER_AUTHORITY
     elif not settings.WORKFORCE_WEB or settings.ODE_BROWSER_DEMO:
         raise SystemExit("Unsafe workforce listener configuration")
     application = get_wsgi_application()
@@ -53,7 +53,7 @@ def serve(folder, customer_site=None):
         environ["ode.clock"] = lambda: NOW+timedelta(seconds=monotonic()-started)
         return application(environ,start_response)
 
-    with make_server("127.0.0.1",8766 if customer_site else 8765,handle,
+    with make_server("127.0.0.1",CUSTOMER_PORT if customer_site else PORT,handle,
                      server_class=DemoServer,handler_class=QuietHandler) as server:
         server.socket = context.wrap_socket(server.socket,server_side=True)
         thread = Thread(target=server.serve_forever)
@@ -137,7 +137,7 @@ def main(action):
             from .operator_smoke import run
             run(journey,other,folder,pin)
         else:
-            print("Workforce:",ORIGIN," Customer: https://localhost:8766/")
+            print("Workforce:",ORIGIN," Customer: https://" + CUSTOMER_AUTHORITY + "/")
             print("Site",journey.site.site,"zone",journey.site.zone,"sellers",journey.shop.seller,other.seller)
             console()
 

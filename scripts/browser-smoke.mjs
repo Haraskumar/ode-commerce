@@ -64,7 +64,8 @@ try {
         if (result.exceptionDetails) throw Error("Page action failed");
         return result.result.value;
     };
-    const navigation=await send("Page.navigate",{url:"https://127.0.0.1:8765/"},sessionId);
+    const origin="https://127.0.0.1:" + Number(process.env.ODE_DEMO_PORT) + "/";
+    const navigation=await send("Page.navigate",{url:origin},sessionId);
     if (navigation.errorText) throw Error(navigation.errorText);
     const step = async expected => waitFor(async () => {
         // A handled cart conflict stays visible until the next action finishes.
@@ -140,6 +141,103 @@ try {
         await click('[data-source="all"]');
         await step("browsed");
         console.log("PASS 1,004 partner offers: initial 2, language 2, more 1, filtered search 1; Gujarati aliases and stale read");
+    }
+    async function checkAddressStorage() {
+        if (!await evaluate(`![localStorage,sessionStorage].some(store =>
+            /Fictional lane|Fixture well|Knock twice|Beta Road|Draft Lane|Once Lane|New Gate/i.test(JSON.stringify(store)))`))
+            throw Error("Plaintext delivery details in browser storage");
+    }
+    async function addressRegression() {
+        // Observe the actual outgoing quote, not just the editor or review text.
+        // The only injected fault is dropping a committed save-new reply.
+        await evaluate(`(() => {
+            const original=window.fetch;
+            window.addressProbe={writes:[],quotes:[],loseReply:true};
+            window.fetch=async (path,options={})=>{
+                const write=path.startsWith("/v1/addresses/") && options.method!=="GET";
+                if (write) addressProbe.writes.push(path.split("/").pop());
+                if (path==="/v1/address-quotes") {
+                    const {addressId,addressVersion}=JSON.parse(options.body);
+                    addressProbe.quotes.push([addressId,addressVersion]);
+                }
+                const response=await original(path,options);
+                if (write && response.ok && addressProbe.loseReply) {
+                    addressProbe.loseReply=false;
+                    throw Error("Lost save reply");
+                }
+                return response;
+            };
+        })()`);
+        const edit=async value=>evaluate(`$("address").value=${JSON.stringify(value)};
+            $("address").dispatchEvent(new Event("input")); true`);
+        const select=async id=>evaluate(`$("saved-address").value=${JSON.stringify(id)};
+            $("saved-address").dispatchEvent(new Event("change")); true`);
+        const checkQuote=async (id,version,writes)=>{
+            await step("quoted");
+            const probe=await evaluate("({writes:addressProbe.writes.length,quotes:addressProbe.quotes.splice(0)})");
+            if (probe.writes!==writes || probe.quotes.length!==1 ||
+                    probe.quotes[0][0]!==id || probe.quotes[0][1]!==version)
+                throw Error("Unexpected address write or wrong quote destination/version");
+            await checkAddressStorage();
+        };
+        await click("#bill button");
+        await edit("Beta Road");
+        await click("#save-new");
+        await waitFor(()=>evaluate('!main.inert && $("status").dataset.step==="error"'),"lost save-new reply");
+        await checkAddressStorage();
+        await click("#save-new");
+        await step("quoted");
+        const book=await evaluate(`(async()=> {
+            const {addresses}=await api("/v1/addresses");
+            return [addresses.length,...["Fictional lane A","Beta Road"].map(label=>
+                addresses.find(a=>a.address===label)?.addressId)];
+        })()`);
+        const [size,a,b]=book;
+        if (size!==2 || !a || !b || a===b ||
+            !await evaluate(`addressProbe.writes.every(id=>id===${JSON.stringify(b)})`))
+            throw Error("Retry did not preserve the new saved address");
+        await checkQuote(b,1,2);
+        await evaluate("addressProbe.writes.length=0");
+        await click("#bill button");
+        await select(a);
+        await click("#use-address");
+        await checkQuote(a,1,0);
+        for (const exit of ["#cart-link",'#navigation [data-page="shop"]','#navigation [data-page="orders"]',"#address-back"]) {
+            await click("#bill button");
+            await select(b);
+            await edit("Draft Lane");
+            await click(exit);
+            await waitFor(()=>evaluate('!main.inert && $("address-page").hidden'),"leave address editor");
+            if (!await evaluate('!$("basket").hidden')) await click("#cart-link");
+            await click("#cart-lines [data-action=quote]");
+            await checkQuote(a,1,0);
+        }
+        await click("#bill button");
+        await select(b);
+        await click("#use-address");
+        await checkQuote(b,1,0);
+        await click('#navigation [data-page="shop"]');
+        await step("browsed");
+        await click("#cart-link");
+        await click("#cart-lines [data-action=quote]");
+        await checkQuote(b,1,0);
+        await click("#bill button");
+        await edit("Beta Road New Gate");
+        await click("#update-saved");
+        if (!await evaluate(`!addressProbe.writes.length && $("confirmation").open &&
+            ["New Gate","Knock twice","Fixture well"].every(s=>$("confirm-info").textContent.includes(s))`))
+            throw Error("Saved edit requires informed confirmation before PUT");
+        await click("#confirm");
+        await checkQuote(b,2,1);
+        await click("#bill button");
+        await edit("Once Lane");
+        await click("#use-once");
+        await step("quoted");
+        const once=await evaluate("addressProbe.writes.at(-1)");
+        if (!once || [a,b].includes(once) || !await evaluate('(async()=> (await api("/v1/addresses")).addresses.length===2)()'))
+            throw Error("One-off destination changed the saved book");
+        await checkQuote(once,1,2);
+        console.log("PASS P2-02: Cart, Shop, Orders, Back quote A without writes; explicit B, save retry, update and use-once");
     }
     async function rejectedCheckout(recovering) {
         await evaluate(`window.beforeDenial=JSON.stringify([key,quote.quoteId,quote.cartVersion,cart?.cartId,sessionStorage.getItem(pendingKey)]);
@@ -247,6 +345,7 @@ try {
             await step("quoted");
             if (!await evaluate("(async()=>{const r=await fetch('/v1/addresses');return (await r.json()).addresses[0].version===1;})()"))
                 throw Error("Unchanged saved address was rewritten");
+            await addressRegression();
             await rejectedCheckout(false);
         }
         if (source === "partner" && button === "submit") {
@@ -264,6 +363,7 @@ try {
                 document.querySelector("#submit").click();
             })()`);
             await waitFor(() => evaluate("document.querySelector('#status').dataset.step === 'error'"),"lost response");
+            await checkAddressStorage();
             await send("Page.reload",{},sessionId);
             await waitFor(() => evaluate("document.querySelector('#status')?.dataset.step === 'recover'"),"pending checkout");
             if (!await evaluate(`["shop","navigation","address-page","basket","review"].every(id=>document.getElementById(id).hidden)
@@ -289,7 +389,7 @@ try {
         if (expected==="verified" || button==="logout") {
             // document.cookie cannot tell deletion from a surviving HttpOnly
             // cookie. Check only its name; never read/log credential values.
-            const {cookies} = await send("Network.getCookies",{urls:["https://127.0.0.1:8765/"]},sessionId);
+            const {cookies} = await send("Network.getCookies",{urls:[origin]},sessionId);
             const present = cookies.some(({name}) => name === "__Host-ode_customer");
             if (present !== (expected === "verified")) throw Error("Unexpected session cookie presence");
         }
@@ -313,6 +413,9 @@ try {
             console.log("PASS missing/invalid CSRF; browser session remains active");
         }
         if (expected === "ordered") {
+            await checkAddressStorage();
+            if (!await evaluate("!destination && !committedDestination && !$('address').value"))
+                throw Error("Use-once details survived checkout");
             if (!await evaluate("window.checkoutStatus==="+(source==="partner"?200:201)))
                 throw Error("Unexpected create/recover result");
             if (!await evaluate(`!sessionStorage.getItem("ode.pendingCheckout") && !cart &&

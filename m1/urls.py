@@ -15,6 +15,7 @@ from django.views.decorators.cache import never_cache
 
 from . import addresses, delivery, direct, identity, packing, partner, shopping, vendor, workforce
 from .checkout import Denied, first, submit
+from .daily_cod import daily_cod
 from .web_config import DEMO_PHONE
 
 
@@ -489,11 +490,17 @@ def shop_collection(request, actor, clock, order_id):
 
 
 @never_cache
+@api("GET", staff=True)
+def daily_cash_report(request, actor, clock):
+    return 200, daily_cod(actor, clock)
+
+
+@never_cache
 @api("GET", staff=True, query=True)
 def direct_followup(request, actor, clock):
     params = query_fields(request, {"after"})
     after = identifier(params["after"]) if "after" in params else None
-    return 200, delivery.direct_followup(actor, after)
+    return 200, delivery.direct_followup(actor, after, clock)
 
 
 @never_cache
@@ -534,6 +541,7 @@ def owner_stop(request, actor, clock, order_id):
 
 operator_patterns = [
     path("v1/staff/direct-followup", direct_followup),
+    path("v1/staff/delivery/daily-cod", daily_cash_report),
     path("v1/vendor/requests/<str:order_id>/collection", shop_collection),
     path("v1/vendor/requests/<str:order_id>/ready", shop_ready),
     path("v1/vendor/requests", partner_queue),

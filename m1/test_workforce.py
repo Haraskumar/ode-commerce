@@ -577,12 +577,16 @@ class WorkforceSessionTests(unittest.TestCase):
         base = "/v1/staff/packing/orders/"
         checked(self.a.get(base+local_id),404)
         self.assertEqual(checked(self.a.get("board"),200)["orders"],[])
+        report = "/v1/staff/delivery/daily-cod"
+        self.assertEqual(checked(self.a.get(report),200)["orders"],[])
         with fixture_db() as db:
             db.execute("UPDATE staff_grant SET site_id=NULL WHERE id=%s",(grant,))
         checked(self.a.get(),401)
+        checked(self.a.get(report),401)
         checked(self.a.signin(self.a.codes[1]),200)
         checked(self.a.get(base+local_id),200)
         checked(self.a.get(base+foreign_id),404)
         board = checked(self.a.get("board"),200)["orders"]
         self.assertEqual([row["orderId"] for row in board],[local_id])
+        self.assertEqual([row["orderId"] for row in checked(self.a.get(report),200)["orders"]],[local_id])
         self.assertFalse({"contact","address","proofId","customerId"} & board[0].keys())

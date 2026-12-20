@@ -1,6 +1,11 @@
 """One local demonstration origin. Nothing here opts production into fake OTP."""
-ORIGIN = "https://127.0.0.1:8765"
-AUTHORITY = "127.0.0.1:8765"
+import os
+
+PORT = int(os.environ.get("ODE_DEMO_PORT", "8765"))
+CUSTOMER_PORT = int(os.environ.get("ODE_DEMO_CUSTOMER_PORT", "8766"))
+AUTHORITY = f"127.0.0.1:{PORT}"
+ORIGIN = f"https://{AUTHORITY}"
+CUSTOMER_AUTHORITY = f"localhost:{CUSTOMER_PORT}"
 COOKIE = "__Host-ode_customer"
 DEMO_PHONE = "+12025550100"
 

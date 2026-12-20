@@ -1,5 +1,28 @@
 # Pilot test strategy
 
+## Readiness 01 local release checks
+
+From the repository root after [Windows setup](../README.md#run-the-synthetic-m1-checkout-on-windows), use the project venv, installed Node 24, Chrome or Edge and OpenSSL. No live integrations or stored owner database. Windows restricted-token error 87 requires a local process that can start disposable PostgreSQL. Use **one** [combined runner](../m1/verify.py):
+
+```powershell
+.\.venv\Scripts\python.exe -m m1.verify
+```
+
+Runs the sandbox suite (including [pilot scenarios](../m1/test_readiness.py)), standalone catalogue proof, standalone local-owner proof, customer browser, operator portals, workforce HTTPS and two-shop smokes once each as separate processes. Each owns its own fresh database lifecycle; the standalone proofs deliberately test restart. No enclosing cluster. **All seven are required**, including P2-02 in [browser-smoke](../scripts/browser-smoke.mjs). A failure returns nonzero and marks remaining checks SKIPPED, not passed. Do not also run each component for the same release check. Smoke listeners use probed ephemeral loopback ports, exact origins and per-run TLS trust; do not stop interactive 8765/8766 listeners.
+
+For focused development only, use `.\.venv\Scripts\python.exe -m m1.sandbox` followed by:
+
+| Arguments | Evidence and boundary |
+|---|---|
+| `test --match test_direct_rehearsal` | AT-03/05/06/09/13/15: verified fictional customer, two shops, assigned rider, manager. ₹80 rice + ₹30 dal + ₹10 fee. Disregard checkout reply and retry. Compare live due and raw stock, holder and cash through a second request's shortage, cancellation, failed delivery, reattempt, ₹100 receipt and ₹20 carry. In-process Django staff fixtures, not MFA login or physical goods. |
+| `test --match m1.test_readiness` | Includes the above; tests exact reply/estimate cutoffs, controls and removal, reassignment versus parcel/cash custody, IST midnight including prior receipts, idle days, split payments, retries, zero receipt, equal excess and shortage, cancellation and wrong role/site. Independent sums use separate raw collection and acknowledgement reads for the test site. The workforce suite also checks live site vs zone grants and session revocation. |
+| `browser-smoke` | Real customer HTTPS UI, Django and PostgreSQL. Save-new reply dropped after commit; verify exact UUID retry. Confirm A, draft B, leave by Cart/Shop/Orders/Back; check **each next outgoing quote ID/version** with zero address writes. Explicit B survives navigation; confirmed update, one-off use, storage checks, lost submit acknowledgement, same-tab recovery and logout. Browser fault injection, not a provider outage. |
+| `operator-smoke` | [Four-portal driver](../scripts/operator-smoke.mjs): real session cookies and MFA with test factors, multilingual mobile layouts, two sellers, three completed purchases, one cancellation. Follow-up refresh/reconnect after injected read failure, hold removal, failed attempt and reattempt; read-only close ₹215 collected/₹165 received/₹50 held, then ₹335/₹335/₹0. Existing handover commands and database checks verify the split receipts. |
+
+**20 December 2026 · results on N1C + Readiness 01.** The first combined attempt stopped after 162/163: a packing test shared the rehearsal login and the real active-order cap blocked the second checkout. The remaining six checks were skipped. Isolated the synthetic login without changing the cap. Final combined command exited 0: **7/7, no skips**. Sandbox 163/163 (155.689 s); catalogue parser 4/4 plus persist/restart/lifecycle; local-owner setup/reconnect/restart/Ode/orders; Chrome 159 customer including P2-02, operator portals, HTTPS workforce access checks and both vendor journeys (20000 and 28000 paise). All nine fresh clusters stopped. Windows process sandbox blocked PostgreSQL startup with error 87; database checks ran outside that restriction, still on loopback.
+
+No production load, hardware, native translation review or live provider evidence. See [operating boundaries](OPERATIONS.md#duty-manager-disputed-pickup-or-failed-delivery).
+
 ## N1B + N1C Astra-review corrections (`0026`–`0027`)
 
 19 December 2026 · Baseline `d46c2e8` (uncommitted, awaiting independent delta review; not self-approved). Migrations `0026_stock_receipts_and_guards` and `0027_variant_snapshot` add durable `ode_setup.stock_receipt` (`(site_id, lower(ref))`), snapshot-guarded `stock-free`, trigger/grant tightening, and variant-preserving line descriptions.

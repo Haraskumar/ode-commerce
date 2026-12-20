@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from . import workforce_admin, workforce_factor
 from .fixture import fixture_db, insert
 from .recovery_fixture import enrol
+from .web_config import CUSTOMER_PORT, PORT
 
 
 def run(journey,other,folder,pin):
@@ -44,6 +45,7 @@ def run(journey,other,folder,pin):
     # Only the isolated driver receives synthetic enrolment inputs. No credential
     # in command arguments, console diagnostics, browser storage or a third-party QR service.
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("ODE_","PG"))}
+    env.update(ODE_DEMO_PORT=str(PORT), ODE_DEMO_CUSTOMER_PORT=str(CUSTOMER_PORT))
     devices = {}
     completed = []
     with subprocess.Popen(["node","scripts/operator-smoke.mjs",folder,pin],env=env,

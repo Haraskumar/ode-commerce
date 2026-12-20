@@ -56,7 +56,7 @@ After [setup](#run-the-synthetic-m1-checkout-on-windows) (including the approved
 
 No default accounts. Follow [owner bootstrap](docs/SECURITY.md#bootstrap-and-operation) in the private terminal. Create each login, grant `vendor` for the corresponding seller or `manager` / `rider` for the printed site, then activate in the operator browser. Use a time-based authenticator and wait for a fresh code between privileged actions. Each vendor reports stock in **Products** before customer browsing. Choose **Partner shops** in the customer demo. Refresh the relevant browser tab at each handoff. Use the terminal for setup, access changes and `quit`.
 
-For unattended fictional rehearsals, stop the interactive demo and run the same command with `operator-smoke` (separate Chrome contexts, three completed purchases and one cancellation) or `workforce-smoke` (HTTPS API isolation checks). The operator driver prints the path to synthetic screenshots under `.tmp/ui-review-*`. See [UI checks](docs/TESTING.md#four-portal-ui-checks). No live SMS, workforce recovery release or production server.
+For the [combined local release checks](docs/TESTING.md#readiness-01-local-release-checks), run `.\.venv\Scripts\python.exe -m m1.verify` after setup. The smoke runners probe fresh loopback HTTPS ports, not the interactive defaults. For a focused rehearsal use `-m m1.sandbox operator-smoke` (separate Chrome contexts, three completed purchases and one cancellation) or `-m m1.sandbox workforce-smoke` (HTTPS API isolation). The operator driver prints the path to synthetic screenshots under `.tmp/ui-review-*`. No live SMS, workforce recovery release or production server.
 
 ## Local staff delivery and cash demo
 
@@ -76,7 +76,7 @@ Open **https://127.0.0.1:8765/** on the same computer. Each run creates a fresh 
 Choose a language, request the fictional code and verify it. Add packs from one seller, then open **Cart**. Use the quantity buttons or tap the number to enter a count. Select a saved address or enter fictional delivery details. Review the seller, delivery fee, cash due and estimate before placing the order. The partner fixture is ₹75 goods + ₹20 delivery and awaits shop acceptance. Save the full reference for **My order**. If a checkout loses its reply, recover it in the same tab before shopping again. This browser has no shop or rider login. Run the same runner with `two-vendor-smoke` to follow each purchase through its own shop, the shared rider, proof and cash close. Operator identities remain confined to a separate local process. No SMS is sent or money collected. Press Ctrl+C to stop. See [pilot gaps, exception handling and the restore drill](docs/OPERATIONS.md).
 
 ```powershell
-# Run after stopping the interactive demo. Each command owns and stops its cluster.
+# Each command owns and stops its cluster.
 .\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_web
 .\.venv\Scripts\python.exe -m m1.sandbox test
 .\.venv\Scripts\python.exe -m m1.sandbox browser-smoke

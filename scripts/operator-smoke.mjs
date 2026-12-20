@@ -63,7 +63,7 @@ try {
         else waiter.accept(message.result);
     };
     const literal = JSON.stringify;
-    const workforce = "https://127.0.0.1:8765/";
+    const workforce = "https://127.0.0.1:" + Number(process.env.ODE_DEMO_PORT) + "/";
     async function open(url,width,offline=false) {
         const {browserContextId} = await send("Target.createBrowserContext");
         const {targetId} = await send("Target.createTarget",{url:"about:blank",browserContextId});
@@ -268,6 +268,18 @@ try {
         console.error("PASS separate activation, MFA, login and narrow viewport:",login);
     }
     const {manager,rider}=operators;
+    async function verifyClose(collected,received,held,orderCount) {
+        await manager.act("dailyCod");
+        await manager.act("refresh");
+        const expected=["₹0","₹"+collected,"₹"+received,"₹"+held,"₹"+held,"₹0"];
+        if (!await manager.evaluate(`(()=>{
+            const amounts=[...view.querySelectorAll(".daily-summary [data-balance] strong")].map(n=>n.textContent);
+            return JSON.stringify(amounts)===JSON.stringify(${literal(expected)}) &&
+                view.querySelectorAll("[data-order]").length===${orderCount} &&
+                !view.querySelector("#list input,#list button,.private") &&
+                view.querySelector(".daily-summary").textContent.includes("Asia/Kolkata");
+        })()`)) throw Error("Daily cash summary or trace mismatch");
+    }
     async function checklist(page,card,action,count) {
         const inputs=card+' input[type=checkbox]';
         if (!await page.evaluate("document.querySelectorAll("+literal(inputs)+").length==="+count))
@@ -282,7 +294,7 @@ try {
     for (const [index,login] of ["shop-a","shop-b","shop-a"].entries()) {
         const multi=index===2;
         const shop=operators[login];
-        const buyer=await open("https://localhost:8766/",390);
+        const buyer=await open("https://localhost:" + Number(process.env.ODE_DEMO_CUSTOMER_PORT) + "/",390);
         const verifyBill=async selector=>{
             if (!await buyer.evaluate(`(() => {
                 const box=document.querySelector(${literal(selector)});
@@ -366,6 +378,24 @@ try {
             await manager.act("exceptions");
             await manager.visible(extraCard);
             await manager.matrix("manager-exception-detail",true);
+            await manager.act("followup");
+            await manager.visible(extraCard+" .next-step");
+            await manager.evaluate(`(()=>{
+                const original=window.fetch;
+                window.fetch=(...args)=>{
+                    if (args[0]!=="/v1/staff/partner-exceptions") return original(...args);
+                    window.fetch=original;
+                    return Promise.reject(new TypeError("Offline"));
+                };
+            })()`);
+            await manager.click('[data-action="refresh"]');
+            await manager.visible("#message.error");
+            if (await manager.evaluate("!!view.querySelector('[data-order]')")) throw Error("Stale follow-up after disconnect");
+            await manager.click('[data-action="refresh"]');
+            await manager.ready();
+            await manager.visible(extraCard+" .next-step");
+            if (!await manager.evaluate('tab==="followup" && ["reviewHold","elapsed","manager","since"].every(k=>$("list").textContent.includes(t(k)))'))
+                throw Error("Missing hold guidance on reconnect");
             await buyer.focus();
             await customer("refresh","tracked");
             await buyer.shot("customer-on-hold");
@@ -453,6 +483,8 @@ try {
         await manager.act("board");
         await manager.click(choose);
         await manager.visible(card);
+        if (!await manager.evaluate('view.querySelector(".detail").textContent.includes(t("replyBy"))'))
+            throw Error("Pending request has no response deadline");
         await manager.layout();
         await shop.focus();
         await shop.act("requests");
@@ -516,6 +548,10 @@ try {
             await rider.shot("rider-failed");
             await manager.focus();
             await manager.act("followup");
+            await manager.act("refresh");
+            if (!await manager.evaluate(`!view.querySelector('[data-order="${extraOrder}"]') &&
+                ["checkAttempt","parcelHolder","elapsed"].every(k=>$("list").textContent.includes(t(k)))`))
+                throw Error("Incorrect post-cancel or failed delivery guidance");
             await manager.matrix("manager-followup",true);
             await manager.act("reattempt",true,card);
             await manager.act("followup");
@@ -577,6 +613,8 @@ try {
             await manager.fill(card+" [name=actual]","70");
             await manager.act("handover",true,card);
             await checkCash(manager,50,true);
+            await verifyClose(215,165,50,2);
+            await manager.act("managerCash");
         }
         if (multi) {
             await manager.click(card+' [data-action="handover"]');
@@ -588,6 +626,15 @@ try {
             await manager.ready();
             await manager.shot("manager-reconciled");
         } else await manager.act("handover",true,card);
+        if (multi) {
+            await verifyClose(335,335,0,3);
+            await manager.click(card+" summary");
+            await manager.layout();
+            if (!await manager.evaluate('view.querySelectorAll("[data-order] details .pair").length===7'))
+                throw Error("Missing split manager receipt or duplicated collection");
+            await manager.matrix("manager-daily-cod",true);
+            console.error("PASS read-only daily COD, short and split receipts, three orders and cancelled order excluded");
+        }
         await rider.focus();
         await rider.act("riderCash");
         await rider.visible(card);

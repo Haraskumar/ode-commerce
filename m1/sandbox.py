@@ -1,6 +1,7 @@
 """Windows M1 runner: always initialize a new cluster, never adopt an existing DB."""
 import argparse
 import base64
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,18 @@ ROOT = Path(__file__).resolve().parents[1]
 PG = ROOT / ".tmp/m1-tools/pgsql/bin"
 
 
+def smoke_ports():
+    # Probe both simultaneously. DemoServer also refuses reuse if another process
+    # wins the interval between releasing the probes and binding the TLS sockets.
+    with ExitStack() as probes:
+        ports = {}
+        for name in ("ODE_DEMO_PORT", "ODE_DEMO_CUSTOMER_PORT"):
+            probe = probes.enter_context(socket.socket())
+            probe.bind(("127.0.0.1", 0))
+            ports[name] = str(probe.getsockname()[1])
+        return ports
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade",
@@ -35,7 +48,7 @@ def main():
     admin = secrets.token_urlsafe(32)
     runtime = secrets.token_urlsafe(32)
     # Do not inherit ambient libpq service files, credentials or connection overrides.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG","ODE_ADDRESS_","ODE_WORKFORCE_"))}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG","ODE_ADDRESS_","ODE_WORKFORCE_","ODE_DEMO_"))}
     workforce = args.action in ("test","workforce","workforce-smoke","operator-smoke","restore-drill")
     combined = args.action in ("workforce","operator-smoke")
     if combined:
@@ -101,7 +114,8 @@ def main():
         env["ODE_M2_STAFF"] = "fixture" if args.action in ("test","packing-demo","delivery-demo","vendor-demo","partner-demo","direct-demo","restore-drill") else "disabled"
         cmd = ["unittest", "-v", "m1.tests", "m1.test_shopping", "m1.test_identity", "m1.test_web",
                "m1.test_packing", "m1.test_delivery", "m1.test_vendor", "m1.test_partner",
-               "m1.test_direct", "m1.test_addresses","m1.test_batch","m1.test_workforce","m1.test_service_areas"] if args.action == "test" else ["m1.fixture"]
+               "m1.test_direct", "m1.test_addresses","m1.test_batch","m1.test_workforce","m1.test_service_areas",
+               "m1.test_readiness"] if args.action == "test" else ["m1.fixture"]
         if args.action in ("direct-demo","restore-drill"):
             cmd = ["m1.direct_fixture"]
         if args.action == "partner-demo":
@@ -123,6 +137,9 @@ def main():
             cmd.extend(["-k", args.match])
         if args.action in ("workforce","workforce-smoke","operator-smoke"):
             cmd = ["m1.workforce_demo",args.action]
+        if args.action.endswith("-smoke"):
+            env.update(smoke_ports())
+            print("Smoke loopback ports:", env["ODE_DEMO_PORT"], env["ODE_DEMO_CUSTOMER_PORT"], flush=True)
         subprocess.run([sys.executable, "-m", *cmd], cwd=ROOT, env=env, check=True)
         if args.action == "restore-drill":
             recovery["workforce_keys"] = workforce_keys | {"next":secrets.token_hex(32)}

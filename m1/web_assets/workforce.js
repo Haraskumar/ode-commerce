@@ -1,7 +1,7 @@
 "use strict";
 const view = $("view"), notice = $("message");
 const sectionsIcons = {requests:"list",inventory:"box",board:"list",exceptions:"alert",followup:"clock",
-    managerCash:"cash",riderCash:"cash",tasks:"box",security:"shield",refresh:"refresh",logout:"logout"};
+    managerCash:"cash",dailyCod:"list",riderCash:"cash",tasks:"box",security:"shield",refresh:"refresh",logout:"logout"};
 let selectedOrder, focusAfter, loginMode, signedInName;
 const auth = "/v1/workforce/", staff = "/v1/staff/", vendor = "/v1/vendor/";
 const tasks = staff+"delivery/tasks", orders = staff+"delivery/orders";
@@ -180,7 +180,8 @@ async function start() {
         if (err.status!==401) throw err;
         forget(); signIn(); return;
     }
-    tab = null;
+    // Restore the manager's view only after rechecking the same principal and live roles.
+    if (!previous || !["exceptions","followup","dailyCod"].includes(tab)) tab = null;
     await load();
 }
 function security(box) {
@@ -329,17 +330,31 @@ async function inventory(box) {
         box.append(item);
     }
 }
+function localStamp(value) {
+    return new Date(value).toLocaleString(lang+"-IN",{timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"medium"});
+}
+function managerStep(item,o,action) {
+    if (o.elapsedSeconds!=null) item.append(pair("elapsed",Math.floor(o.elapsedSeconds/60)+" "+t("min")));
+    item.append(el("p",t("manager")+" · "+t(action),"note next-step"));
+}
 async function vendorOrders(box,exceptions=false) {
     const entries=await pages(exceptions?staff+"partner-exceptions":vendor+"requests","requests");
     const priority=entry=>({pending:0,accepted:1,ready:2}[entry.partnerState]??3);
-    entries.sort((a,b)=>priority(a)-priority(b) || timestamp(a.respondBy)-timestamp(b.respondBy));
+    entries.sort((a,b)=>exceptions ? b.elapsedSeconds-a.elapsedSeconds :
+        priority(a)-priority(b) || timestamp(a.respondBy)-timestamp(b.respondBy));
     for (const o of entries) {
-        const item=card(box,o.orderId,o.partnerState), path=vendor+"requests/"+o.orderId+"/";
+        const label=exceptions && !o.decidedAt ? "unanswered" : o.holdDetail || o.partnerState;
+        const item=card(box,o.orderId,label), path=vendor+"requests/"+o.orderId+"/";
         const ref="#"+short(o.orderId), version={expectedVersion:o.version};
         item.append(labelled("store",o.seller));
         if (o.readyEstimate && ["accepted","ready"].includes(o.partnerState)) item.append(pair("readyAt",time(o.readyEstimate),"minor"));
-        if (o.holdDetail) item.append(el("p",t(o.holdDetail),"note bad"));
-        if (exceptions) { goods(item,o); continue; }
+        if (exceptions) {
+            if (o.decidedAt) item.append(pair("since",localStamp(o.decidedAt)));
+            if (o.partnerState==="late") item.append(pair("replyBy",localStamp(o.respondBy)));
+            managerStep(item,o,!o.decidedAt ? "checkReply" : "reviewHold");
+            goods(item,o);
+            continue;
+        }
         if (o.partnerState==="pending") {
             item.append(labelled("clock",t("replyBy")+" "+time(o.respondBy),"inline note"));
             goods(item,o);
@@ -387,7 +402,8 @@ function timestamp(value) {
     return Number.isFinite(parsed)?parsed:Number.MAX_SAFE_INTEGER;
 }
 function compareOrders(a,b) {
-    const urgency=o=>o.task==="failed"?0:({late:0,declined:0,failed:0,packed:1,ready:1,accepted:2,pending:3}[o.progress]??4);
+    const urgency=o=>o.task==="failed"?0:({late:0,declined:0,failed:0,stock_shortage:0,window_unavailable:0,
+        packed:1,ready:1,accepted:2,pending:3}[o.progress]??4);
     return urgency(a)-urgency(b) || timestamp(a.readyEstimate)-timestamp(b.readyEstimate) || a.orderId.localeCompare(b.orderId);
 }
 async function managerBoard(box) {
@@ -400,8 +416,9 @@ async function managerBoard(box) {
         selectedOrder=o.orderId;
         for (const link of queue.children) link.setAttribute("aria-pressed",String(link.dataset.select===selectedOrder));
         detail.replaceChildren();
-        const item=card(detail,o.orderId,o.task || o.progress), ref="#"+short(o.orderId);
-        item.append(group("inline",group("pict",icon("store")),group("",el("h3",o.seller),el("small",t(o.progress)))));
+        const item=card(detail,o.orderId,o.task || o.holdDetail || o.progress), ref="#"+short(o.orderId);
+        item.append(group("inline",group("pict",icon("store")),group("",el("h3",o.seller),el("small",t(o.holdDetail || o.progress)))));
+        if (o.progress==="pending") item.append(pair("replyBy",localStamp(o.respondBy)));
         if (o.readyEstimate) item.append(pair("readyAt",time(o.readyEstimate)));
         if (o.riderId) item.append(pair("rider",short(o.riderId)));
         if (o.task==="failed") item.append(reattempt(o));
@@ -415,12 +432,14 @@ async function managerBoard(box) {
             item.append(group("actions",assign));
         } else if (o.assignable && !o.riderId) item.append(el("p",t("noRider"),"note"));
         else if (!o.assignable && o.task==="assigned") item.append(el("p",t("waitPickup"),"note"));
+        else if (o.state==="received" && o.respondBy && o.progress!=="pending")
+            item.append(button("followup",async()=>{tab="followup"; await load();},"light"));
         else if (!o.riderId) item.append(el("p",t("notReady"),"note good"));
     }
     for (const o of entries) {
         const link=el("button","","outline");
         link.dataset.select=o.orderId;
-        link.append(group("row",el("strong","#"+short(o.orderId)),badge(o.task || o.progress)),el("span",o.seller));
+        link.append(group("row",el("strong","#"+short(o.orderId)),badge(o.task || o.holdDetail || o.progress)),el("span",o.seller));
         link.onclick=()=>{
             selectOrder(o);
             if (matchMedia("(max-width:760px)").matches) focusHeading(detail.querySelector("h2"));
@@ -434,12 +453,18 @@ function reattempt(o) {
         orders+"/"+o.orderId+"/reattempt",{expectedVersion:o.version})));
 }
 async function followup(box) {
-    for (const o of await pages(staff+"direct-followup","cases")) {
+    const cases=await pages(staff+"direct-followup","cases");
+    for (const o of cases.sort((a,b)=>b.elapsedSeconds-a.elapsedSeconds)) {
         const item=card(box,o.orderId,o.kind);
-        item.append(el("p",t("rider")+" "+short(o.assignedRiderId)+" · "+time(o.since)));
+        item.append(pair("rider",short(o.assignedRiderId)));
+        if (o.recordedHolderId) item.append(pair("parcelHolder",short(o.recordedHolderId)));
+        if (o.since) item.append(pair("since",localStamp(o.since)));
         if (o.reason) item.append(el("p",t(o.reason)));
+        managerStep(item,o,o.kind==="failed_delivery" ? "checkAttempt" :
+            o.kind==="estimate_passed" ? "checkHolder" : "checkPickup");
         if (o.kind==="failed_delivery") item.append(reattempt(o));
     }
+    await vendorOrders(box,true);
 }
 async function riderTasks(box) {
     for (const summary of await pages(tasks,"orders")) {
@@ -519,9 +544,59 @@ async function cash(box,manager) {
         box.append(item);
     }
 }
+function cashBalance(box,values) {
+    for (const [key,amount] of [["opening",values.openingPaise],["collected",values.collectedPaise],
+            ["acknowledged",values.acknowledgedPaise],["netClose",values.closingPaise],
+            ["withRider",values.heldPaise],["overage",values.overagePaise]]) {
+        const row=pair(key,money(amount));
+        row.dataset.balance=key;
+        if (amount && ["withRider","overage"].includes(key)) row.classList.add("note");
+        box.append(row);
+    }
+}
+async function dailyCod(box) {
+    const report=await request(staff+"delivery/daily-cod");
+    const summary=el("article","","daily-summary");
+    summary.append(el("h2",report.businessDate+" · "+report.timeZone),
+        el("p",t("asOf")+" "+localStamp(report.asOf),"minor"));
+    cashBalance(summary,report.totals);
+    summary.append(el("p",t("cashScope"),"minor"));
+    box.append(summary);
+    for (const rider of report.riders) {
+        const section=el("details","","panel");
+        section.append(el("summary",t("rider")+" "+short(rider.riderId)+" · "+t("withRider")+" "+money(rider.heldPaise)
+            +" · "+t("overage")+" "+money(rider.overagePaise)));
+        cashBalance(section,rider);
+        box.append(section);
+    }
+    const context=el("article");
+    context.append(el("h2",t("orderContext")),el("p",t("notSales"),"minor"),
+        pair("billTotal",money(report.totals.billedPaise)),pair("due",money(report.totals.duePaise)));
+    box.append(context);
+    if (!report.orders.length) box.append(empty("empty"));
+    for (const order of report.orders) {
+        const item=card(box,order.orderId,order.task || order.state);
+        item.append(pair("billTotal",money(order.billedPaise)),pair("due",money(order.duePaise)));
+        if (!order.collections.length) item.append(el("p",t("noCollection"),"minor"));
+        for (const entry of order.collections) {
+            const details=el("details");
+            details.append(el("summary",t("rider")+" "+short(entry.riderId)+" · "+t("receipt")+" "+short(entry.collectionRef)),
+                el("small",entry.collectionRef),pair("collected",money(entry.collectedPaise)),
+                el("small",localStamp(entry.collectedAt)));
+            if (!entry.receipts.length) details.append(el("p",t("noReceipt"),"note"));
+            for (const receipt of entry.receipts) {
+                details.append(pair("acknowledged",money(receipt.actualPaise)),
+                    el("small",localStamp(receipt.receivedAt)+" · "+receipt.handoverRef));
+            }
+            item.append(group("stack",details,pair(entry.overagePaise?"overage":"withRider",
+                money(entry.overagePaise || entry.heldPaise),entry.differencePaise?"note":"minor")));
+        }
+        item.append(el("small","#"+order.orderId+" · "+t("site")+" "+short(order.siteId)));
+    }
+}
 const sections = {
     vendor:{requests:vendorOrders,inventory},
-    manager:{board:managerBoard,exceptions:box=>vendorOrders(box,true),followup,managerCash:box=>cash(box,true)},
+    manager:{board:managerBoard,exceptions:box=>vendorOrders(box,true),followup,managerCash:box=>cash(box,true),dailyCod},
     rider:{tasks:riderTasks,riderCash:box=>cash(box,false)}
 };
 async function load() {

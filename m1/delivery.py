@@ -63,17 +63,22 @@ def queue(actor, role, after, history=False):
 
 
 @transaction.atomic
-def direct_followup(actor, after):
+def direct_followup(actor, after, clock):
     """Evidence for the duty manager, not authority to change custody or cash."""
     with connection.cursor() as cur:
         scope, params = visibility(cur, actor, "manager")
+        now = clock()
         page = rows(cur, """SELECT p.id AS "orderId", q.site_id AS "siteId",
                    p.fulfilment_version AS version, t.rider_id AS "assignedRiderId",
                    t.holder_id AS "recordedHolderId",
-                   CASE WHEN t.phase='failed' THEN 'failed_delivery' ELSE 'awaiting_pickup_receipt' END AS kind,
-                   CASE WHEN t.phase='failed' THEN failure.happened_at ELSE h.handed_at END AS since,
+                   CASE WHEN t.phase='failed' THEN 'failed_delivery'
+                        WHEN t.holder_id IS NOT NULL THEN 'estimate_passed'
+                        ELSE 'awaiting_pickup_receipt' END AS kind,
+                   CASE WHEN t.phase='failed' THEN failure.happened_at
+                        WHEN t.holder_id IS NOT NULL THEN decision.delivery_eta ELSE h.handed_at END AS since,
                    CASE WHEN t.phase='failed' THEN failure.reason END AS reason
             FROM delivery_task t JOIN purchase p ON p.id=t.shop_order_id JOIN quote q ON q.id=p.quote_id
+            LEFT JOIN partner_decision decision ON decision.order_id=p.id
             LEFT JOIN m4_current_assignment a ON a.order_id=p.id AND a.assigned_rider=t.rider_id
             LEFT JOIN shop_release h ON h.order_id=p.id AND h.assignment_version=a.version AND h.rider_id=t.rider_id
             LEFT JOIN LATERAL (
@@ -82,8 +87,11 @@ def direct_followup(actor, after):
                 ORDER BY e.version DESC LIMIT 1
             ) failure ON t.phase='failed'
             WHERE ((p.state='packed' AND t.phase='assigned' AND t.holder_id IS NULL AND h.order_id IS NOT NULL)
-                OR (p.state='dispatched' AND t.phase='failed'))""" + scope +
-            " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51", (*params, after, after))
+                OR (p.state='dispatched' AND (t.phase='failed' OR
+                    (t.holder_id IS NOT NULL AND decision.delivery_eta<=%s))))""" + scope +
+            " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51", (now, *params, after, after))
+        for case in page[:50]:
+            case["elapsedSeconds"] = max(0, int((now-case["since"]).total_seconds())) if case["since"] else None
         return {"cases":page[:50], "next":page[49]["orderId"] if len(page)>50 else None}
 
 

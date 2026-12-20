@@ -171,7 +171,7 @@ class DirectTests(unittest.TestCase):
                      "riderId":str(rider_id),"handedOver":True}),200)
         case, = checked(manager.get(queue),200)["cases"]
         self.assertEqual(set(case),{"orderId","siteId","version","assignedRiderId","recordedHolderId",
-                                    "kind","since","reason"})
+                                    "kind","since","reason","elapsedSeconds"})
         self.assertEqual((case["orderId"],case["kind"],case["recordedHolderId"],case["version"]),
                          (self.order,"awaiting_pickup_receipt",None,5))
         self.assertEqual(checked(manager.get(queue,{"after":self.order}),200)["cases"], [])
