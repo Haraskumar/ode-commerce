@@ -153,7 +153,6 @@ class Rehearsal(unittest.TestCase):
         self.owner("intake pause 0 shift_check")
         self.assertTrue(self.owner("intake pause 0 shift_check")["replay"])
         self.intake(True,1)
-        self.wrong.request("/v1/workforce/logout",{})
         self.revoked = self.onboard(cert,"revoked","rider",self.shift.site)
         self.owner(f"revoke revoked rider {self.shift.site}")
 
@@ -198,7 +197,17 @@ class Rehearsal(unittest.TestCase):
         self.owner("intake resume 1 close_checked")
         self.owner("intake pause 0 shift_check")
         self.intake(False,2)
-        call("/v1/orders",self.quote(),201)
+        second = call("/v1/orders",self.quote(),201)["orderId"]
+        report = "/v1/vendor/requests/"+second+"/shortage"
+        self.wrong.request(report,{"expectedVersion":1},404)
+        key = str(uuid4())
+        for _ in range(2):
+            self.shop.request(report,{"expectedVersion":1},key=key)
+        self.assertTrue(call("/v1/orders/"+second)["onHold"])
+        self.manager.request("/v1/staff/followup/"+second+"/review",{"expectedVersion":2})
+        case, = self.manager.request("/v1/staff/partner-exceptions")["requests"]
+        self.assertTrue(case["reviewedAt"] and case["partnerState"]=="stock_shortage")
+        call("/v1/orders/"+second+"/cancel",{"expectedVersion":2})
 
     def close(self):
         report = self.manager.request("/v1/staff/delivery/daily-cod")["totals"]

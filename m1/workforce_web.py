@@ -110,14 +110,16 @@ def board(request,actor,clock):
         scope,values = packing.visibility(cur,actor,"manager")
         page = rows(cur,"""SELECT p.id AS "orderId",p.state,p.fulfilment_version AS version,
             d.phase AS task,d.rider_id AS "riderId",q.site_id AS "siteId",g.issuer_label AS seller,
-            CASE WHEN p.state='received' AND r.order_id IS NOT NULL
+            CASE WHEN hold.order_id IS NOT NULL THEN 'stock_shortage'
+                WHEN p.state='received' AND r.order_id IS NOT NULL
                 THEN coalesce(v.outcome,CASE WHEN r.respond_by<=%s THEN 'late' ELSE 'pending' END)
                 WHEN p.state='confirmed' AND r.order_id IS NOT NULL THEN 'accepted'
                 ELSE p.state END AS progress, v.ready_at AS "readyEstimate", r.respond_by AS "respondBy",
             v.hold_detail AS "holdDetail", seen.seen_at AS "riderSeenAt",
-            (origin.order_id IS NOT NULL AND NOT (h.order_id IS NOT NULL AND d.holder_id IS NULL)) AS assignable
+            (hold.order_id IS NULL AND origin.order_id IS NOT NULL AND NOT (h.order_id IS NOT NULL AND d.holder_id IS NULL)) AS assignable
             FROM purchase p JOIN quote q ON q.id=p.quote_id JOIN seller_group g ON g.order_id=p.id
             LEFT JOIN partner_request r ON r.order_id=p.id LEFT JOIN partner_decision v ON v.order_id=p.id
+            LEFT JOIN shortage_hold hold ON hold.order_id=p.id
             LEFT JOIN m4_dispatch_origin origin ON origin.order_id=p.id
             LEFT JOIN delivery_task d ON d.order_id=p.id
             LEFT JOIN m4_current_assignment a ON a.order_id=p.id

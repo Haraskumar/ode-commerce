@@ -28,6 +28,77 @@ class DirectTests(unittest.TestCase):
     def accept(self):
         return checked(self.j.reply(self.order),200)
 
+    def shortage(self, version=2, shop=None, key="missing"):
+        return post((shop or self.j.shop).client,self.path+"/shortage",{"expectedVersion":version},key)
+
+    def test_shortage_review_is_not_resolution(self):
+        self.accept()
+        checked(self.shortage(1),409)
+        checked(self.shortage(shop=Shop()),404)
+        hold = checked(self.shortage(),200)
+        self.assertEqual(checked(self.shortage(),200),hold)
+        checked(self.shortage(3),409)
+        checked(self.shortage(key="other"),409)
+        checked(self.ready(expectedVersion=3),409)
+        customer = checked(self.j.buyer.get("/v1/orders/"+self.order),200)
+        self.assertTrue(customer["onHold"] and customer["notice"])
+        manager = staff(self.j.site,"manager")[1]
+        other = staff(Basket(prepare_cart=False),"manager")[1]
+        queue = "/v1/staff/partner-exceptions"
+        case, = checked(manager.get(queue),200)["requests"]
+        self.assertEqual((case["partnerState"],case["reviewedAt"],case["version"]),("stock_shortage",None,3))
+        self.assertEqual(checked(other.get(queue),200)["requests"],[])
+        review = "/v1/staff/followup/"+self.order+"/review"
+        for client,version,status in ((other,3,404),(self.j.shop.client,3,403),(manager,2,409),
+                                      (manager,3,200),(manager,3,200)):
+            checked(post(client,review,{"expectedVersion":version},"review"),status)
+        case, = checked(manager.get(queue),200)["requests"]
+        self.assertTrue(case["reviewedAt"])
+        with fixture_db() as db:
+            self.assertEqual(db.execute("""SELECT p.state,p.fulfilment_version,v.units,t.expected_paise,t.state,
+                (SELECT count(*) FROM followup_review WHERE order_id=p.id),
+                (SELECT count(*) FROM cod_collection WHERE order_id=p.id),
+                (SELECT count(*) FROM shop_release WHERE order_id=p.id)
+                FROM purchase p JOIN partner_request r ON r.order_id=p.id JOIN tender t ON t.order_id=p.id
+                JOIN partner_free_stock v ON v.offer_id=r.offer_id WHERE p.id=%s""",(self.order,)).fetchone(),
+                ("confirmed",3,0,9500,"due",1,0,0))
+        checked(post(self.j.buyer,"/v1/orders/"+self.order+"/cancel",{"expectedVersion":3}),200)
+        self.assertEqual(checked(manager.get(queue),200)["requests"],[])
+
+    def test_shortage_loses_to_cancellation(self):
+        self.accept()
+        cancelled,report = observe_overlap(self,packing,"scoped_order",self.cancel,self.shortage)
+        checked(cancelled,200)
+        checked(report,409)
+        with fixture_db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM shortage_hold WHERE order_id=%s",(self.order,)).fetchone())
+
+    def test_shortage_blocks_unanswered_acceptance(self):
+        checked(self.shortage(1),200)
+        checked(self.j.reply(self.order,version=2),409)
+        checked(self.cancel(),200)
+
+    def test_shortage_serializes_against_handover(self):
+        from . import partner
+        self.accept()
+        checked(self.ready(),200)
+        manager = staff(self.j.site,"manager")[1]
+        rider_id,rider = staff(self.j.site,"rider")
+        path = "/v1/staff/delivery/orders/"+self.order+"/assign"
+        checked(post(manager,path,{"expectedVersion":3,"riderId":str(rider_id)}),200)
+        release = {"offerId":self.fields["offerId"],"quantity":1,"expectedVersion":4,
+                   "riderId":str(rider_id),"handedOver":True}
+        report,handed = observe_overlap(self,partner,"scoped_request",lambda:self.shortage(4),
+            lambda:post(self.j.shop.client,self.path+"/collection",release))
+        checked(report,200)
+        checked(handed,409)
+        checked(post(self.j.shop.client,self.path+"/collection",release | {"expectedVersion":5}),409)
+        checked(rider.get("/v1/staff/delivery/tasks/"+self.order),404)
+        checked(post(self.j.buyer,"/v1/orders/"+self.order+"/cancel",{"expectedVersion":5}),409)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("""SELECT phase,holder_id,(SELECT count(*) FROM shop_release WHERE order_id=%s)
+                FROM delivery_task WHERE order_id=%s""",(self.order,self.order)).fetchone(),("assigned",None,0))
+
     def test_ready_authority_cutoff_and_replay(self):
         checked(self.ready(expectedVersion=1),409)
         self.accept()
@@ -214,6 +285,7 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(checked(manager.get(queue),200)["cases"], [])
         checked(post(self.j.shop.client,self.path+"/collection",unit | {"expectedVersion":4,
                      "riderId":str(rider_id),"handedOver":True}),200)
+        checked(self.shortage(5),409)
         case, = checked(manager.get(queue),200)["cases"]
         self.assertEqual(set(case),{"orderId","siteId","version","assignedRiderId","recordedHolderId",
                                     "kind","since","reason","elapsedSeconds"})
@@ -227,8 +299,16 @@ class DirectTests(unittest.TestCase):
         checked(self.j.buyer.get(queue),401)
         checked(post(rider,tasks+"/shop-pickup",unit | {"expectedVersion":5,"received":True}),200)
         self.assertEqual(checked(manager.get(queue),200)["cases"], [])
-        checked(post(rider,tasks+"/fail",{"expectedVersion":6,"reason":"customer_unavailable"}),200)
+        failure = {"expectedVersion":6,"reason":"customer_unavailable"}
+        wrong = staff(self.j.site,"rider")[1]
+        checked(post(wrong,tasks+"/fail",failure),404)
+        checked(post(rider,tasks+"/fail",failure | {"expectedVersion":5}),409)
+        for _ in range(2):
+            checked(post(rider,tasks+"/fail",failure,"attempt"),200)
+        review = "/v1/staff/followup/"+self.order+"/review"
+        checked(post(manager,review,{"expectedVersion":7}),200)
         case, = checked(manager.get(queue),200)["cases"]
+        self.assertTrue(case["reviewedAt"])
         self.assertEqual((case["kind"],case["reason"],case["recordedHolderId"]),
                          ("failed_delivery","customer_unavailable",str(rider_id)))
         checked(post(manager,orders+"/reattempt",{"expectedVersion":7}),200)

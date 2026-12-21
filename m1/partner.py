@@ -39,18 +39,25 @@ def lead(terms):
     return timedelta(minutes=terms["prepEstimateMinutes"] + terms["responseMinutes"]) + MIN_TRAVEL
 
 
-REQUEST = """
-    SELECT p.id,p.state,p.fulfilment_version,r.seller_id,r.offer_id,r.site_id,r.respond_by,
+REQUEST_COLUMNS = """p.id,p.state,p.fulfilment_version,r.seller_id,r.offer_id,r.site_id,r.respond_by,
            q.zone_id,s.starts_at,s.ends_at,l.product_label,l.pack_label,g.issuer_label,c.unit_paise,
-           d.outcome,d.ready_at,d.delivery_eta,d.hold_detail,d.happened_at
+           d.outcome,d.ready_at,d.delivery_eta,d.hold_detail,d.happened_at"""
+REQUEST_TABLES = """
     FROM partner_request r JOIN purchase p ON p.id=r.order_id JOIN quote q ON q.id=p.quote_id
     JOIN slot s ON s.id=q.slot_id JOIN order_line l ON l.order_id=p.id AND l.offer_id=r.offer_id
     JOIN seller_group g ON g.id=l.group_id JOIN charge c ON c.line_id=l.id AND c.revision_id=p.effective_revision_id
     LEFT JOIN partner_decision d ON d.order_id=p.id
 """
+REQUEST = "SELECT " + REQUEST_COLUMNS + REQUEST_TABLES
+
+
+def shortage(cur, order):
+    return first(cur, "SELECT version,happened_at FROM shortage_hold WHERE order_id=%s", (order,))
 
 
 def current_outcome(row, now):
+    if row.get("short_since"):
+        return "stock_shortage"
     if row["state"] in ("packed","dispatched","delivered"):
         return {"packed":"ready","dispatched":"collected","delivered":"delivered"}[row["state"]]
     return row["outcome"] or ("late" if now >= row["respond_by"] else "pending")
@@ -90,13 +97,19 @@ def queue(actor, after, clock, exceptions=False):
         if exceptions:
             from .packing import visibility
             scope, params = visibility(cur, actor, "manager")
-            where = """ WHERE p.state='received' AND
-                (d.outcome <> 'accepted' OR (d.order_id IS NULL AND r.respond_by<=%s))""" + scope
+            where = """ WHERE ((p.state='received' AND
+                (d.outcome <> 'accepted' OR (d.order_id IS NULL AND r.respond_by<=%s)))
+                OR (h.order_id IS NOT NULL AND p.state IN ('received','confirmed','packed')))""" + scope
             params = [now, *params]
         else:
             where = " WHERE r.seller_id=ANY(%s) AND p.state<>'cancelled'"
             params = [vendor.grants(cur, actor)]
-        page = rows(cur, REQUEST + where + " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",
+        review = ",review.reviewed_at" if exceptions else ""
+        query = "SELECT "+REQUEST_COLUMNS+",h.happened_at AS short_since"+review+REQUEST_TABLES
+        query += " LEFT JOIN shortage_hold h ON h.order_id=p.id"
+        if exceptions:
+            query += " LEFT JOIN followup_review review ON review.order_id=p.id AND review.report_version=h.version"
+        page = rows(cur, query + where + " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",
                     (*params, after, after))
         contents = goods(cur,[row["id"] for row in page[:50]])
         requests = []
@@ -105,11 +118,13 @@ def queue(actor, after, clock, exceptions=False):
             for field in ("offerId","quantity","name","pack","unitPaise"):
                 result.pop(field)
             result.update(project_items(contents[str(row["id"])]))
-            if row["ready_at"]:
+            if row["ready_at"] and not row["short_since"]:
                 result.update(readyEstimate=row["ready_at"],deliveryEstimate=row["delivery_eta"])
             if exceptions:
-                since = row["happened_at"] or row["respond_by"]
-                result.update(decidedAt=row["happened_at"], elapsedSeconds=max(0, int((now-since).total_seconds())))
+                since = row["short_since"] or row["happened_at"] or row["respond_by"]
+                if row["short_since"]:
+                    result["reviewedAt"] = row["reviewed_at"]
+                result.update(decidedAt=row["short_since"] or row["happened_at"], elapsedSeconds=max(0, int((now-since).total_seconds())))
                 if row["hold_detail"]:
                     result["holdDetail"] = row["hold_detail"]
             requests.append(result)
@@ -123,6 +138,55 @@ def scoped_request(cur, actor, order):
     if not first(cur, REQUEST + where + " FOR UPDATE OF p", params):
         raise Denied(404,"not_found")
     return first(cur, REQUEST + where, params)
+
+
+@transaction.atomic
+def report_shortage(actor, order, expected, key, clock):
+    with connection.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(f"{actor}:shortage:{key}",))
+        request = scoped_request(cur, actor, order)
+        prior = first(cur, "SELECT order_id,version FROM shop_shortage WHERE actor_id=%s AND command_key=%s",
+                      (actor,key))
+        if prior:
+            if str(prior["order_id"])!=order or prior["version"]!=expected+1:
+                raise Denied(409,"key_conflict")
+        else:
+            now = clock()
+            if (request["fulfilment_version"]!=expected or shortage(cur,order)
+                    or current_outcome(request,now) not in ("pending","accepted","ready")
+                    or request["state"] not in ("received","confirmed","packed")
+                    or first(cur,"SELECT 1 FROM shop_release WHERE order_id=%s",(order,))):
+                raise Denied(409,"stale_request")
+            cur.execute("""INSERT INTO shop_shortage(order_id,actor_id,version,command_key,happened_at)
+                           VALUES (%s,%s,%s,%s,%s)""",(order,actor,expected+1,key,now))
+            cur.execute("UPDATE purchase SET fulfilment_version=%s WHERE id=%s",(expected+1,order))
+        return {"orderId":order,"version":expected+1,"result":"stock_shortage"}
+
+
+@transaction.atomic
+def review(actor, order, expected, key, clock):
+    from .packing import visibility
+    with connection.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(f"{actor}:review:{key}",))
+        scope, params = visibility(cur, actor, "manager")
+        purchase = first(cur, """SELECT p.fulfilment_version FROM purchase p JOIN quote q ON q.id=p.quote_id
+                              WHERE p.id=%s""" + scope + " FOR UPDATE OF p", (order,*params))
+        if not purchase:
+            raise Denied(404,"not_found")
+        prior = first(cur,"SELECT order_id,expected_version FROM followup_review WHERE actor_id=%s AND command_key=%s",
+                      (actor,key))
+        if prior:
+            if str(prior["order_id"])!=order or prior["expected_version"]!=expected:
+                raise Denied(409,"key_conflict")
+        else:
+            if purchase["fulfilment_version"]!=expected:
+                raise Denied(409,"stale_version")
+            cur.execute("""INSERT INTO followup_review(order_id,report_version,expected_version,actor_id,reviewed_at,command_key)
+                           SELECT order_id,version,%s,%s,%s,%s FROM active_report WHERE order_id=%s
+                           ON CONFLICT DO NOTHING""",(expected,actor,clock(),key,order))
+            if cur.rowcount!=1:
+                raise Denied(409,"stale_request")
+        return {"orderId":order,"result":"reviewed"}
 
 
 def lock_supply(cur, order, actor):
@@ -145,7 +209,7 @@ def decide(actor, order, operation, expected, minutes, key, clock):
     with connection.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(f"{actor}:partner-decision:{key}",))
         request = scoped_request(cur, actor, order)
-        if request["state"]=="cancelled":
+        if request["state"]=="cancelled" or shortage(cur,order):
             raise Denied(409,"order_closed")
         prior = first(cur, "SELECT * FROM partner_decision WHERE actor_id=%s AND command_key=%s",(actor,key))
         if prior:
@@ -195,6 +259,9 @@ def customer_state(cur, order, lang, now):
     row = first(cur, REQUEST + " WHERE p.id=%s", (order,))
     if row["state"] == "cancelled":
         return {"partnerState":"cancelled","onHold":False,"notice":None,"deliveryEstimate":None}
+    if shortage(cur,order):
+        return {"partnerState":"stock_shortage","onHold":True,"notice":HOLD_NOTICE[lang],
+                "exceptionOwner":"site_manager","deliveryEstimate":None}
     outcome = current_outcome(row, now)
     if outcome == "pending":
         return {"notice":DELAY_NOTICES[lang]}

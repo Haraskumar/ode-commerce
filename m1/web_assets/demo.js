@@ -939,12 +939,12 @@ function renderTracking() {
     $("order-detail").hidden=!o;
     $("lookup-form").hidden=Boolean(o);
     $("lookup").hidden=!o;
-    $("proof").disabled=$("proof-box").hidden=!["assigned","in_transit"].includes(o?.deliveryTask);
+    $("proof").disabled=$("proof-box").hidden=o?.onHold || !["assigned","in_transit"].includes(o?.deliveryTask);
     $("retry").hidden=$("retry").disabled=pendingHistory || !o || o.orderId!==orderedId || !key || ["delivered","cancelled"].includes(o.state);
     $("cancel-order").hidden=pendingHistory || !["received","confirmed"].includes(o?.state);
     if (!o) return;
     $("order-number").textContent="#"+short(o.orderId);
-    const stage=o.deliveryTask || o.partnerState || o.state;
+    const stage=o.onHold ? o.partnerState : o.deliveryTask || o.partnerState || o.state;
     const heading=o.state==="received" && o.partnerState ? "received" : "orderStatus";
     box.append(group("row",el("strong",t(heading)),badge(stage)),el("p",o.orderId,"reference minor"));
     if (o.notice) {

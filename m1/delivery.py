@@ -36,7 +36,7 @@ def scoped(cur, actor, role, order_id, *, write, completed=False, proof=False):
     if not first(cur, query + lock, params):
         raise Denied(404,"not_found")
     order = first(cur, query, params)  # fresh assignment after a possible lock wait
-    if not order:
+    if not order or (order.get("shop_id") and partner.shortage(cur,order_id)):
         raise Denied(404,"not_found")
     if proof and order["phase"]:
         order.update(first(cur, """SELECT proof_id,proof_nonce,proof_expires,window_start,wrong_attempts,issues
@@ -57,6 +57,7 @@ def queue(actor, role, after, history=False):
             scope += " AND d.rider_id=%s"
             params.append(actor)
         scope += " AND p.state='delivered'" if history else " AND p.state<>'delivered'"
+        scope += " AND NOT EXISTS (SELECT FROM shortage_hold WHERE order_id=p.id)"
         page = rows(cur, VIEW + scope + " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",
                     (*params,after,after))
         return {"orders":[summary(o) for o in page[:50]], "next":page[49]["id"] if len(page)>50 else None}
@@ -76,21 +77,25 @@ def direct_followup(actor, after, clock):
                         ELSE 'awaiting_pickup_receipt' END AS kind,
                    CASE WHEN t.phase='failed' THEN failure.happened_at
                         WHEN t.holder_id IS NOT NULL THEN decision.delivery_eta ELSE h.handed_at END AS since,
-                   CASE WHEN t.phase='failed' THEN failure.reason END AS reason
+                   CASE WHEN t.phase='failed' THEN failure.reason END AS reason, review.reviewed_at
             FROM delivery_task t JOIN purchase p ON p.id=t.shop_order_id JOIN quote q ON q.id=p.quote_id
             LEFT JOIN partner_decision decision ON decision.order_id=p.id
             LEFT JOIN m4_current_assignment a ON a.order_id=p.id AND a.assigned_rider=t.rider_id
             LEFT JOIN shop_release h ON h.order_id=p.id AND h.assignment_version=a.version AND h.rider_id=t.rider_id
             LEFT JOIN LATERAL (
-                SELECT e.happened_at,e.reason FROM delivery_event e WHERE e.order_id=p.id AND (
+                SELECT e.version,e.happened_at,e.reason FROM delivery_event e WHERE e.order_id=p.id AND (
                     e.operation='fail' OR (e.operation='deliver' AND e.http_status=409 AND e.reason<>'payment_due'))
                 ORDER BY e.version DESC LIMIT 1
             ) failure ON t.phase='failed'
+            LEFT JOIN followup_review review ON review.order_id=p.id AND review.report_version=failure.version
             WHERE ((p.state='packed' AND t.phase='assigned' AND t.holder_id IS NULL AND h.order_id IS NOT NULL)
                 OR (p.state='dispatched' AND (t.phase='failed' OR
                     (t.holder_id IS NOT NULL AND decision.delivery_eta<=%s))))""" + scope +
             " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51", (now, *params, after, after))
         for case in page[:50]:
+            reviewed = case.pop("reviewed_at")
+            if case["kind"]=="failed_delivery":
+                case["reviewedAt"] = reviewed
             case["elapsedSeconds"] = max(0, int((now-case["since"]).total_seconds())) if case["since"] else None
         return {"cases":page[:50], "next":page[49]["orderId"] if len(page)>50 else None}
 

@@ -363,6 +363,12 @@ function managerStep(item,o,action) {
     if (o.elapsedSeconds!=null) item.append(pair("elapsed",Math.floor(o.elapsedSeconds/60)+" "+t("min")));
     item.append(el("p",t("manager")+" · "+t(action),"note next-step"));
 }
+function reviewReport(item,o) {
+    if (!Object.hasOwn(o,"reviewedAt")) return;
+    if (o.reviewedAt) item.append(pair("reviewOnly",localStamp(o.reviewedAt)));
+    else item.append(button("reviewReport",()=>command("reviewReport","#"+short(o.orderId)+" · "+t("reviewOnly"),
+        staff+"followup/"+o.orderId+"/review",{expectedVersion:o.version}),"light"));
+}
 async function vendorOrders(box,exceptions=false) {
     const entries=await pages(exceptions?staff+"partner-exceptions":vendor+"requests","requests");
     const priority=entry=>({pending:0,accepted:1,ready:2}[entry.partnerState]??3);
@@ -378,9 +384,12 @@ async function vendorOrders(box,exceptions=false) {
             if (o.decidedAt) item.append(pair("since",localStamp(o.decidedAt)));
             if (o.partnerState==="late") item.append(pair("replyBy",localStamp(o.respondBy)));
             managerStep(item,o,!o.decidedAt ? "checkReply" : "reviewHold");
+            reviewReport(item,o);
             goods(item,o);
             continue;
         }
+        const report=()=>item.append(button("reportShortage",()=>command("reportShortage",
+            ref+" · "+t("shortageHelp"),path+"shortage",version),"danger"));
         if (o.partnerState==="late") {
             item.dataset.attention="late";
             item.append(pair("replyBy",localStamp(o.respondBy)),el("p",t("lateHelp"),"note"));
@@ -407,7 +416,9 @@ async function vendorOrders(box,exceptions=false) {
                 const prepMinutes=quantity(prep);
                 return command("accept",ref+" · "+prepMinutes+" "+t("min"),path+"accept",{...version,prepMinutes});
             }),button("decline",()=>command("decline",ref,path+"decline",version),"danger")));
+            report();
         } else if (o.partnerState==="accepted") {
+            report();
             const checklist=goods(item,o,true);
             checklist(button("pack",()=>command("pack",ref+" · "+t("packConfirm"),path+"ready",
                 {...version,items:manifest(o),packedAndChecked:true})));
@@ -416,6 +427,7 @@ async function vendorOrders(box,exceptions=false) {
             try {collection=await request(path+"collection");}
             catch(err) {if (err.status!==409) throw err;}
             if (collection) item.append(pair("rider",short(collection.riderId)));
+            if (!collection?.handedOver) report();
             if (!collection || collection.handedOver) {
                 goods(item,o);
                 item.append(el("p",t(collection?"waitPickup":"waitRider"),"note"));
@@ -445,15 +457,24 @@ async function managerBoard(box) {
     if (!entries.length) {box.append(empty("empty",sectionsIcons.board)); return;}
     const queue=group("queue"), detail=group("detail");
     box.append(group("board",queue,detail));
+    const boardStatus=o=>o.progress==="stock_shortage" ? o.progress : o.task || o.holdDetail || o.progress;
+    const followupButton=()=>button("followup",async()=>{tab="followup"; await load();},"light");
     function selectOrder(o) {
         selectedOrder=o.orderId;
         for (const link of queue.children) link.setAttribute("aria-pressed",String(link.dataset.select===selectedOrder));
         detail.replaceChildren();
-        const item=card(detail,o.orderId,o.task || o.holdDetail || o.progress), ref="#"+short(o.orderId);
+        const state=boardStatus(o);
+        const item=card(detail,o.orderId,state), ref="#"+short(o.orderId);
         item.append(group("inline",group("pict",icon("store")),group("",el("h3",o.seller),el("small",t(o.holdDetail || o.progress)))));
         if (o.progress==="pending") item.append(pair("replyBy",localStamp(o.respondBy)));
-        if (o.readyEstimate) item.append(pair("readyAt",time(o.readyEstimate)));
+        if (o.readyEstimate && state!=="stock_shortage") item.append(pair("readyAt",time(o.readyEstimate)));
         if (o.riderId) item.append(pair("rider",short(o.riderId)));
+        // A shortage can freeze an existing assignment before the shop releases the parcel.
+        if (state==="stock_shortage") {
+            managerStep(item,o,"reviewHold");
+            item.append(followupButton());
+            return;
+        }
         if (o.task==="assigned") item.append(o.riderSeenAt ? pair("seenByRider",localStamp(o.riderSeenAt)) :
             el("p",t("notSeen"),"note"));
         if (o.task==="failed") item.append(reattempt(o));
@@ -466,15 +487,15 @@ async function managerBoard(box) {
             choice.onchange=()=>assign.disabled=!choice.value;
             item.append(group("actions",assign));
         } else if (o.assignable && !o.riderId) item.append(el("p",t("noRider"),"note"));
-        else if (!o.assignable && o.task==="assigned") item.append(el("p",t("waitPickup"),"note"));
-        else if (o.state==="received" && o.respondBy && o.progress!=="pending")
-            item.append(button("followup",async()=>{tab="followup"; await load();},"light"));
+        else if (o.progress==="packed" && o.task==="assigned" && o.assignable===false)
+            item.append(el("p",t("waitPickup"),"note"));
+        else if (o.state==="received" && o.respondBy && o.progress!=="pending") item.append(followupButton());
         else if (!o.riderId) item.append(el("p",t("notReady"),"note good"));
     }
     for (const o of entries) {
         const link=el("button","","outline");
         link.dataset.select=o.orderId;
-        link.append(group("row",el("strong","#"+short(o.orderId)),badge(o.task || o.holdDetail || o.progress)),el("span",o.seller));
+        link.append(group("row",el("strong","#"+short(o.orderId)),badge(boardStatus(o))),el("span",o.seller));
         link.onclick=()=>{
             selectOrder(o);
             if (matchMedia("(max-width:760px)").matches) focusHeading(detail.querySelector("h2"));
@@ -497,6 +518,7 @@ async function followup(box) {
         if (o.reason) item.append(el("p",t(o.reason)));
         managerStep(item,o,o.kind==="failed_delivery" ? "checkAttempt" :
             o.kind==="estimate_passed" ? "checkHolder" : "checkPickup");
+        reviewReport(item,o);
         if (o.kind==="failed_delivery") item.append(reattempt(o));
     }
     await vendorOrders(box,true);

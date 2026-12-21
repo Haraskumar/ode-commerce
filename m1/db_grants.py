@@ -60,11 +60,12 @@ def runtime_grants(db, *, workforce: bool, combined: bool):
         db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")
         db.execute("GRANT SELECT ON workforce_account,workforce_session,workforce_budget TO ode_operator")
     db.execute("REVOKE SELECT, INSERT ON assignment_seen FROM ode_checkout")
+    db.execute("REVOKE SELECT, INSERT ON shop_shortage,followup_review FROM ode_checkout")
     if db.execute("SELECT to_regrole('ode_operator')").fetchone()[0]:
-        db.execute("REVOKE SELECT, INSERT ON assignment_seen FROM ode_operator")
+        db.execute("REVOKE SELECT, INSERT ON assignment_seen,shop_shortage,followup_review FROM ode_operator")
     if workforce:
         role = "ode_operator" if combined else "ode_checkout"
-        db.execute(sql.SQL("GRANT SELECT, INSERT ON assignment_seen TO {}").format(sql.Identifier(role)))
+        db.execute(sql.SQL("GRANT SELECT, INSERT ON assignment_seen,shop_shortage,followup_review TO {}").format(sql.Identifier(role)))
         workforce_grants(db,role)
     else:
         db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")

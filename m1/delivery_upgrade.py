@@ -54,6 +54,8 @@ def main():
     # Historical fixtures predate the intake view. Limit the legacy admission
     # behaviour to this fresh, fenced upgrade process, before installing 0029.
     legacy_intake = patch("m1.intake.require_open", return_value=None)
+    legacy_shortage = patch("m1.partner.shortage", return_value=None)
+    legacy_shortage.start()
     legacy_intake.start()
     call_command("migrate","m1","0008",interactive=False)
     packed = PackingOrder("+12025550166")
@@ -178,6 +180,7 @@ def main():
             VALUES (%s,'old-vendor',%s,%s,18)""",(j.shop.actor,make_password(secrets.token_urlsafe(32)),blob))
     call_command("migrate","m1","0027",interactive=False)
     legacy_intake.stop()
+    legacy_shortage.stop()
     call_command("migrate",interactive=False)
     call_command("migrate",interactive=False)
     with fixture_db() as db, override_settings(WORKFORCE_FACTOR_KEY=key.hex()):

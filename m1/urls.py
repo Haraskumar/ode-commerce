@@ -562,7 +562,15 @@ def intake_status(request, actor, clock):
     return 200, {"sites":manager(actor)}
 
 
+@api("POST", staff=True)
+def followup_action(request,actor,clock,order_id,command):
+    expected = positive_int(body(request,"expectedVersion")["expectedVersion"])
+    return 200, command(actor,identifier(order_id),expected,command_key(request),clock)
+
+
 operator_patterns = [
+    path("v1/vendor/requests/<str:order_id>/shortage",followup_action,{"command":partner.report_shortage}),
+    path("v1/staff/followup/<str:order_id>/review",followup_action,{"command":partner.review}),
     path("v1/staff/intake", intake_status),
     path("v1/staff/direct-followup", direct_followup),
     path("v1/staff/delivery/daily-cod", daily_cash_report),

@@ -8,6 +8,8 @@ from .checkout import Denied, first
 
 def supply(cur, actor, order, items):
     request = partner.scoped_request(cur, actor, order)
+    if partner.shortage(cur,order):
+        raise Denied(409,"stock_shortage")
     if partner.manifest(partner.goods(cur,[order])[order]) != items:
         raise Denied(409,"item_mismatch")
     stock = partner.lock_supply(cur, order, actor)
@@ -54,7 +56,7 @@ def collection(actor, order):
     with connection.cursor() as cur:
         request = partner.scoped_request(cur,actor,order)
         task = assignment(cur,order)
-        if not task or request["state"]!="packed" or task["phase"]!="assigned" or task["holder_id"]:
+        if partner.shortage(cur,order) or not task or request["state"]!="packed" or task["phase"]!="assigned" or task["holder_id"]:
             raise Denied(409,"no_shop_collection")
         items = partner.manifest(partner.goods(cur,[order])[order])
         handed = first(cur,"SELECT 1 FROM shop_release WHERE order_id=%s AND assignment_version=%s",

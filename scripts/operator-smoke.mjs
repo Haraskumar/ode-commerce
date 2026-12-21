@@ -391,6 +391,12 @@ try {
             const extraCard='[data-order="'+extraOrder+'"]';
             await shop.focus();
             await shop.act("requests");
+            await shop.click(extraCard+' [data-action="reportShortage"]');
+            await shop.visible("dialog[open] #confirm");
+            if (!await shop.evaluate('$("confirm-info").textContent.includes(t("shortageHelp"))'))
+                throw Error("Missing shortage hold warning");
+            await shop.click("dialog[open] #cancel");
+            await shop.ready();
             await shop.act("decline",true,extraCard);
             await manager.focus();
             await manager.act("exceptions");
@@ -495,6 +501,53 @@ try {
             }
         }
         const choose='[data-select="'+order+'"]';
+        async function checkPickupBoard(released) {
+            const riderRef=await manager.evaluate(`(async()=>{
+                const row=(await pages(auth+"board","orders")).find(o=>o.orderId===${literal(order)});
+                const cases=await pages(staff+"direct-followup","cases");
+                if (row?.state!=="packed" || row.progress!=="packed" || row.task!=="assigned" || !row.readyEstimate || !row.riderId ||
+                    Boolean(row.riderSeenAt)!==${released} || row.assignable!==${!released} ||
+                    cases.some(c=>c.orderId===row.orderId && c.kind==="awaiting_pickup_receipt")!==${released}) return null;
+                return short(row.riderId);
+            })()`);
+            if (!riderRef) throw Error("Unexpected packed assignment or shop release fixture");
+            for (const language of ["gu","hi","en"]) {
+                await manager.locale(language);
+                const check=async held=>{
+                    await manager.act("refresh");
+                    const errors=await manager.evaluate(`(()=>{
+                        const detail=view.querySelector(${literal(".detail "+card)});
+                        const label=t("${held?"stock_shortage":"assigned"}");
+                        // Hindi uses the same wording for both waits. Check the exact note count too.
+                        const notes=[...detail.querySelectorAll("p.note")];
+                        return Object.entries({
+                            queue:view.querySelector(${literal(".queue "+choose+" .tag")})?.textContent===label,
+                            detail:detail.querySelector(".tag")?.textContent===label,
+                            rider:detail.textContent.includes(${literal(riderRef)}),
+                            followup:${!held} || (detail.textContent.includes(t("reviewHold")) && detail.querySelector("[data-action=followup]")),
+                            readyAt:detail.textContent.includes(t("readyAt"))===${!held},
+                            wait:${held} ? !["notSeen","waitPickup"].some(k=>detail.textContent.includes(t(k))) :
+                                notes.length===1 && notes[0].textContent===t("${released?"waitPickup":"notSeen"}")
+                        }).filter(([,ok])=>!ok).map(([name])=>name);
+                    })()`);
+                    if (errors.length) throw Error("R03-01 "+language+" "+(held?"shortage":released?"released":"assigned")+": "+errors.join(", "));
+                };
+                await check(false);
+                if (released) continue;
+                // Project the reviewed hold onto this real, unreleased assignment for one refresh.
+                // A persisted shortage would permanently block the existing COD journey.
+                await manager.evaluate(`(()=>{
+                    const original=pages;
+                    pages=async (...args)=>{
+                        pages=original;
+                        return (await original(...args)).map(o=>o.orderId===${literal(order)}
+                            ? {...o,progress:"stock_shortage",assignable:false,riders:[]} : o);
+                    };
+                })()`);
+                await check(true);
+            }
+            console.error("PASS R03-01 gu/hi/en queue and detail:",released?"real release awaiting receipt":"unseen assignment and synthetic shortage");
+        }
         if (multi) await buyer.shot("customer-received");
         if (multi) await verifyBill("#tracking");
         await manager.focus();
@@ -547,6 +600,7 @@ try {
             select.selectedIndex=1;select.dispatchEvent(new Event("change"));})()`);
         await manager.act("assign",true,card);
         if (!index) {
+            await checkPickupBoard(false);
             await rider.focus();
             await rider.reload(card+' [data-action="markSeen"]');
             await reconnect(rider,card+' [data-action="markSeen"]');
@@ -615,6 +669,11 @@ try {
         await shop.act("requests");
         if (multi) await shop.matrix("vendor-handover");
         await checklist(shop,card,"release",multi?2:1);
+        if (!index) {
+            await manager.focus();
+            await manager.act("board");
+            await checkPickupBoard(true);
+        }
         if (multi) await shop.shot("vendor-released");
         await rider.focus();
         await rider.act("tasks");
@@ -655,6 +714,9 @@ try {
                 ["checkAttempt","parcelHolder","elapsed"].every(k=>$("list").textContent.includes(t(k)))`))
                 throw Error("Incorrect post-cancel or failed delivery guidance");
             await manager.matrix("manager-followup",true);
+            await manager.act("reviewReport",true,card);
+            if (!await manager.evaluate('view.textContent.includes(t("reviewOnly")) && !view.querySelector("[data-action=reviewReport]")'))
+                throw Error("Acknowledgement removed or duplicated the unresolved incident");
             await manager.act("reattempt",true,card);
             await manager.act("followup");
             if (await manager.evaluate("!!document.querySelector("+literal(card)+")")) throw Error("Stale follow-up");
