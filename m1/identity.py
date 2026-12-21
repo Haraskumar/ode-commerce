@@ -17,7 +17,7 @@ LOGIN = "customer_login"
 
 
 def local_enabled():
-    return (getattr(settings, "ODE_DISPOSABLE", False)
+    return ((getattr(settings, "ODE_DISPOSABLE", False) or getattr(settings, "ODE_REHEARSAL", False))
             and bool(getattr(settings, "LOCAL_LOGIN_KEY", None))
             and getattr(settings, "CUSTOMER_AUTH_MODE", None) == "local_test")
 
@@ -28,7 +28,10 @@ def require_local():
 
 
 def keyed(label, value):
-    return hmac.new(settings.LOCAL_LOGIN_KEY.encode(), f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
+    key = settings.LOCAL_LOGIN_KEY
+    if label.startswith("delivery-"):
+        key = getattr(settings, "DELIVERY_SECRET", key)
+    return hmac.new(key.encode(), f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
 
 
 class CodeDelivery(Protocol):

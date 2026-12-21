@@ -15,7 +15,7 @@ from .web_config import ORIGIN, WORKFORCE_COOKIE
 
 class WorkforceBoundary(LoopbackBoundary):
     def enabled(self):
-        return (settings.WORKFORCE_WEB and not settings.ODE_BROWSER_DEMO and identity.local_enabled()
+        return (settings.WORKFORCE_WEB and not settings.ODE_BROWSER_DEMO and (identity.local_enabled() or getattr(settings, "ODE_REHEARSAL", False))
                 and not settings.M2_ALLOW_SYNTHETIC_STAFF)
 
     def __call__(self, request):

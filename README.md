@@ -47,6 +47,8 @@ Each run initializes a **new** data directory under `.tmp/m1-clusters`, a random
 
 The demo seeds synthetic stock, requests a fictional phone challenge, reads the code privately from the local mailbox and verifies it. Its in-process session then browses, creates an owned cart, gets a quote and submits COD checkout. Submit (201) and lost-response retry (200) show the same reference and ₹130 due. It verifies one purchase, held unit, reservation and slot booking, reads the owned order, logs out and confirms access is denied (401). No code or session credential is printed. Run just these regressions with `.\.venv\Scripts\python.exe -m m1.sandbox test --match m1.test_identity`. See the [login boundary](docs/API_SPEC.md#disposable-customer-login-and-session-lifecycle): no live SMS, public login, production credentials or real payment. The separate local web transport is described below; native transport and production recovery remain open.
 
+For an isolated shift that survives restart, use the [persistent synthetic rehearsal](docs/LOCAL_OWNER.md#readiness-03--persistent-rehearsal). This is a third, separate profile, not an upgrade to the owner database.
+
 ## Local workforce authentication
 
 After [setup](#run-the-synthetic-m1-checkout-on-windows) (including the approved PyOTP pin), run `.\.venv\Scripts\python.exe -m m1.sandbox workforce`. It starts two local HTTPS listeners on one **new, disposable** PostgreSQL cluster:

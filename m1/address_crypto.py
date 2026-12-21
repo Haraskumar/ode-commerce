@@ -21,7 +21,7 @@ def context(row):
 def config(env):
     profile = env.get("ODE_ADDRESS_PROFILE")
     if profile not in ("synthetic","staging","production") or (
-            (profile=="synthetic") != (env.get("ODE_M1_SYNTHETIC")=="disposable")):
+            (profile=="synthetic") != (env.get("ODE_M1_SYNTHETIC") in ("disposable", "rehearsal"))):
         raise ValueError("invalid key profile")
     prefix = "ODE_ADDRESS_"+profile.upper()
     return profile, env[prefix+"_ACTIVE"], json.loads(env[prefix+"_KEYS"])

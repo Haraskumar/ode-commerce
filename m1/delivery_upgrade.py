@@ -230,7 +230,12 @@ def main():
     offer, = checked(shop.client.get("/v1/vendor/offers"), 200)["offers"]
     if (offer["indicativeQuantity"], offer["version"]) != (3, 1):
         raise AssertionError("Upgrade changed a shop's actual report")
-    print("Populated upgrade through 0023: preserved workforce factor, identities, grants, orders, custody, cash and legacy snapshots; "
+    from .rehearsal import migrations
+    with fixture_db() as db:
+        applied = db.execute("SELECT name FROM django_migrations WHERE app='m1' ORDER BY name").fetchall()
+        if [name for name, in applied] != migrations():
+            raise AssertionError("Incomplete upgrade")
+    print(f"Populated upgrade through {applied[-1][0]}: preserved workforce factor, identities, grants, orders, custody, cash and legacy snapshots; "
           "grants, mixed cart, new encrypted checkout, multi-unit packing and replay passed.")
 
 

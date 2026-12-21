@@ -94,6 +94,10 @@ def configure_console(port: int) -> None:
     if (not all(re.fullmatch("[0-9a-fA-F]{64}", k) for k in (django_key, key))
             or key.lower() == django_key.lower()):
         raise ValueError("invalid keys")
+    configure_provision(site, config, django_key, key)
+
+
+def configure_provision(site: UUID, config: dict, django_key: str, key: str) -> None:
     settings.configure(
         SECRET_KEY=django_key, INSTALLED_APPS=["m1"], USE_TZ=True, TIME_ZONE="Asia/Kolkata",
         DATABASES={"default": {}, "provision": config}, ODE_OWNER_SITE=site, ODE_LOCAL_OWNER=True,

@@ -71,6 +71,22 @@ $env:ODE_LOCAL_SITE = '00000000-0000-0000-0000-000000000002'
 & "$pg\pg_ctl.exe" -D $data -m fast -w stop
 ```
 
+## Readiness 03 · persistent rehearsal
+
+After [setup](../README.md#run-the-synthetic-m1-checkout-on-windows), use a clean private PowerShell terminal without PG*, ODE_* or DJANGO_* overrides. Generate a fresh random 32-byte key in a password manager; supply its 64 hex characters at hidden prompts only. Retain it outside the repo. Never use owner, demo or real credentials.
+
+```powershell
+$py = Resolve-Path .\.venv\Scripts\python.exe
+& $py -m m1.rehearsal init 00000000-0000-0000-0000-000000000001
+$shift = Read-Host 'Rehearsal ID printed by init'
+& $py -m m1.rehearsal console $shift
+& $py -m m1.rehearsal start $shift
+```
+
+Only **init** creates a fresh UUID directory under ignored `.tmp/m1-rehearsals`, SCRAM cluster, database `ode_rehearsal`, signed site/ports/clock profile and schema. It discards the random initializer password. Each later command takes that **rehearsal ID**, not the site ID. The external key derives independent instance- and purpose-specific test keys. No URL, admin password or ambient login is used. **console** uses the private commands above, including bootstrap and enrol. Choose one site only. Use the selected site ID for manager and rider. Replace the example slot date with today's IST date at init (business clock starts at noon and advances through downtime); owner authentication uses real time. For ₹120 use two separate SKUs at 4000 and 3000 paise for Shop A, stock ceilings and indicative reports of at least 2 and 1, and buy 2 rice and 1 dal. Set up a second independent shop/login too. Quit the console before start.
+
+**start** requires the selected site. Keep the supervisor open. Use separate profiles for the customer (localhost), vendors, manager and rider (127.0.0.1). Check the displayed certificate SHA-256 before trusting only these origins; restart generates another certificate. Type `status`, `owner` (then `quit` to return), `restart` or `stop`. Restart cycles both workers and PostgreSQL, never provisioning, migrating or changing ports. Start again with the same ID after stop. The restricted WSGI application factory is for the loopback launcher; the bundled single-request server is not a staging or production host. No LAN, live SMS or real money.
+
 ## Continuation contract
 
 N1B adds immutable business SKU codes (`0025_catalogue_import.sql`), multilingual metadata provisioning, create-only CSV `initial_verified_stock`, exact INR rupee parsing, atomic owner CSV import (`m1.catalogue_import`), and owner-friendly `stock-add` / `stock-free` reconciliation. See [CATALOGUE_IMPORT.md](CATALOGUE_IMPORT.md) and the sample template [docs/templates/catalogue-sample.csv](templates/catalogue-sample.csv).

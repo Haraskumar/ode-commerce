@@ -71,7 +71,8 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
                                  and not getattr(settings, "ODE_BROWSER_DEMO", False)
                                  and actor is None and channel is None and isinstance(supplied, SyntheticStaff))
                 actor, session_request = supplied, False
-            if not settings.ODE_DISPOSABLE or (private and not (fixture_actor or session_request or workforce_request)):
+            if not (settings.ODE_DISPOSABLE or getattr(settings, "ODE_REHEARSAL", False)) or (
+                    private and not (fixture_actor or session_request or workforce_request)):
                 return JsonResponse({"error": "unauthenticated"}, status=401)
             if request.method not in methods:
                 return JsonResponse({"error": "method_not_allowed"}, status=405)

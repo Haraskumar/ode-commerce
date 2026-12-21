@@ -100,3 +100,32 @@ def runtime_grants(db, *, workforce: bool, combined: bool):
     db.execute("""GRANT INSERT, UPDATE(rider_id,holder_id,phase,delivered_at,proof_id,proof_nonce,
                proof_expires,window_start,wrong_attempts,issues,pickup_manifest) ON delivery_task TO ode_checkout""")
     db.execute("GRANT INSERT ON cod_collection,cash_ack,delivery_event TO ode_checkout")
+
+
+def rehearsal_grants(db):
+    """Fresh isolated roles only. Unlike the old demo, operator is NOT a checkout member."""
+    runtime_grants(db, workforce=True, combined=True)
+    owner_grants(db)
+    db.execute("""
+        GRANT USAGE ON SCHEMA public TO ode_operator;
+        GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_operator;
+        REVOKE SELECT ON login_subject,login_budget,customer_session,delivery_stop,
+            customer_destination,quote_destination,vendor_grant,workforce_security_event,
+            workforce_admin_event,workforce_recovery FROM ode_operator;
+        GRANT EXECUTE ON FUNCTION m6_rider_destination(uuid,uuid), m2_live_grants(uuid,text),
+            m2_settle_holds(uuid,boolean,uuid,timestamptz),m4_vendor_scope(uuid),
+            m4_lock_vendor_offer(uuid,uuid),m4_service_terms(uuid,uuid),
+            m4_decision_offer(uuid,uuid) TO ode_operator;
+        GRANT UPDATE(state,fulfilment_version) ON purchase TO ode_operator;
+        GRANT UPDATE(state) ON tender TO ode_operator;
+        GRANT INSERT ON vendor_availability_event,partner_decision,shop_ready,shop_release,
+            cod_collection,cash_ack,delivery_event TO ode_operator;
+        GRANT INSERT, UPDATE(rider_id,holder_id,phase,delivered_at,proof_id,proof_nonce,
+            proof_expires,window_start,wrong_attempts,issues,pickup_manifest) ON delivery_task TO ode_operator;
+
+        REVOKE INSERT ON vendor_availability_event,partner_decision,shop_ready,shop_release,
+            cod_collection,cash_ack,delivery_event,delivery_task FROM ode_checkout;
+        REVOKE UPDATE(rider_id,holder_id,phase,delivered_at,pickup_manifest) ON delivery_task FROM ode_checkout;
+        REVOKE EXECUTE ON FUNCTION m6_rider_destination(uuid,uuid),m4_vendor_scope(uuid),
+            m4_lock_vendor_offer(uuid,uuid),m4_decision_offer(uuid,uuid) FROM ode_checkout;
+    """)
