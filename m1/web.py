@@ -92,6 +92,9 @@ def page(request):
     # Authorize only the exact static CSS in this document. No user data or inline scripts.
     css = "\n".join((ASSETS / name).read_text(encoding="utf8") for name in ("ui.css", "customer.css"))
     html = (ASSETS / "index.html").read_text(encoding="utf8").replace("/* bundled styles */", css)
+    if getattr(settings, "ODE_REHEARSAL", False):
+        html = html.replace('class="note good row"', 'class="note good row" hidden').replace(
+            'data-t="code"', 'data-t="harnessCode"')
     response = HttpResponse(html, content_type="text/html; charset=utf-8")
     response.stylesheet_digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode("ascii")
     return response

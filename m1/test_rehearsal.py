@@ -85,6 +85,15 @@ class Rehearsal(unittest.TestCase):
             self.owner(f"stock {offer} 10")
             self.offers.append(str(offer))
 
+    def challenge(self, portal, workers, suffix="00"):
+        sent = portal.request("/v1/auth/customer/challenges",
+                              {"phone":"+120255501"+suffix,"purpose":"customer_login"},202)
+        self.assertEqual(set(sent), {"purpose","challengeId"})
+        generation, code = self.shift.message(workers, suffix)
+        self.assertEqual(generation, sent["challengeId"])
+        self.assertIsNone(self.shift.message(workers, suffix))
+        return sent | {"code":code}
+
     def db(self, role="ode_checkout"):
         return psycopg.connect(host="127.0.0.1", port=self.shift.port, user=role, dbname=DB,
                                password=self.shift.derive(role), connect_timeout=3)
@@ -108,8 +117,19 @@ class Rehearsal(unittest.TestCase):
                     portal.request("/")
                 self.buyer.request("/v1/carts",status=401)
                 self.manager.request("/v1/workforce/session",status=401)
+                first = self.challenge(self.buyer, workers)
+                self.buyer.request("/v1/auth/customer/verify", first)
+                self.buyer.request("/v1/auth/customer/verify", first, 401)
+                self.other = Portal(shift)
+                self.other.trust(cert)
+                delayed = self.challenge(self.other, workers, "01")
         with shift.running(), shift.listeners() as (workers, cert):
             self.buyer.trust(cert)
+            self.other.trust(cert)
+            self.other.request("/v1/auth/customer/verify", delayed)
+            self.other.request("/v1/auth/logout", {})
+            self.other.request("/v1/orders", status=401)
+            self.buyer.request("/v1/orders")
             self.assertEqual(self.buyer.request("/demo/site")["siteId"], str(shift.site))
             with self.db() as db:
                 self.assertEqual(db.execute("SELECT count(*),sum(units) FROM partner_free_stock").fetchone(), (2,20))

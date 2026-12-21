@@ -4,7 +4,9 @@ import base64
 from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from getpass import GetPassWarning, getpass
+import ctypes
 import hashlib
+from multiprocessing import Pipe
 import hmac
 import json
 import os
@@ -144,7 +146,7 @@ class Shift:
             check_database(db.cursor(), self.instance, self.site, config["USER"])
         local_owner.configure_provision(self.site, config, self.derive("console"), self.derive("factor"))
 
-    def worker(self, role, folder):
+    def worker(self, role, folder, sender=None):
         customer = role == "ode_checkout"
         env = clean_env() | {
             "ODE_M1_ROLE": role, "ODE_M1_PORT": str(self.port), "ODE_M1_PASSWORD": self.derive(role),
@@ -158,8 +160,29 @@ class Shift:
             "ODE_SHIFT_OFFSET": str(self.offset),
             ("ODE_SHIFT_LOGIN" if customer else "ODE_SHIFT_FACTOR"): self.derive("login" if customer else "factor"),
         }
-        return subprocess.Popen([sys.executable, "-m", "m1.rehearsal_wsgi", str(folder)],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        startup = subprocess.STARTUPINFO()
+        if customer:
+            handle = sender.fileno()
+            os.set_handle_inheritable(handle, True)
+            startup.lpAttributeList = {"handle_list":[handle]}
+            env["ODE_SHIFT_PIPE"] = str(handle)
+        try:
+            return subprocess.Popen([sys.executable, "-m", "m1.rehearsal_wsgi", str(folder)],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                    env=env, startupinfo=startup)
+        finally:
+            if customer:
+                sender.close()
+
+    def message(self, workers, suffix="00"):
+        if not re.fullmatch("[0-9]{2}", suffix):
+            raise ValueError("invalid fictional number")
+        stream = workers["ode_checkout"].stdin
+        stream.write(suffix+"\n")
+        stream.flush()
+        if not self.receiver.poll(5):
+            raise RuntimeError("test channel unavailable")
+        return json.loads(self.receiver.recv_bytes(256))
 
     @contextmanager
     def listeners(self):
@@ -168,8 +191,11 @@ class Shift:
             folder = Path(tmp)
             tls_context(folder)
             workers = {}
+            receiver, sender = Pipe(duplex=False)
+            self.receiver = stack.enter_context(receiver)
+            stack.enter_context(sender)
             for role in ROLES[:2]:
-                child = stack.enter_context(self.worker(role, folder))
+                child = stack.enter_context(self.worker(role, folder, sender))
                 stack.callback(child.stdin.close)
                 if child.stdout.readline().strip() != "ready":
                     raise RuntimeError("worker refused startup")
@@ -205,9 +231,17 @@ def supervise(shift):
                 shift.owner()
             with shift.listeners() as (workers, cert):
                 while True:
-                    command = input("status | owner | restart | stop > ").strip()
+                    command = input("status | code | owner | restart | stop > ").strip()
                     if command in ("stop", "restart"):
                         break
+                    if command == "code":
+                        message = shift.message(workers)
+                        if message:
+                            # Private Windows test display, no stdout, file or browser mailbox.
+                            ctypes.windll.user32.MessageBoxW(None, message[1], "Fictional customer login", 0)
+                            del message
+                        else:
+                            print("No current test delivery.")
                     if command == "owner":
                         local_owner.console()
                     if command == "status":

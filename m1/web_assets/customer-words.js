@@ -7,6 +7,7 @@ const words = {
     resend:["Get another code","બીજો કોડ મેળવો","दूसरा कोड पाएँ"],
     mailbox:["Demo mailbox","ડેમો મેઇલબૉક્સ","डेमो मेलबॉक्स"],
     noMailbox:["Display disabled","કોડ દેખાશે નહીં","कोड नहीं दिखेगा"],
+    harnessCode:["Enter the code from the private rehearsal console","ખાનગી રિહર્સલ કન્સોલમાંથી કોડ લખો","निजी अभ्यास कंसोल का कोड डालें"],
     code:["Enter the 6 digits above","ઉપરના 6 અંક લખો","ऊपर के 6 अंक लिखें"],
     verify:["Verify and continue","ચકાસીને આગળ વધો","जाँचकर आगे बढ़ें"],
     logout:["Sign out","બહાર નીકળો","साइन आउट"],

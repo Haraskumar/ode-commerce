@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import re
 import secrets
+from threading import Lock
+from time import monotonic
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -17,9 +19,13 @@ LOGIN = "customer_login"
 
 
 def local_enabled():
-    return ((getattr(settings, "ODE_DISPOSABLE", False) or getattr(settings, "ODE_REHEARSAL", False))
-            and bool(getattr(settings, "LOCAL_LOGIN_KEY", None))
-            and getattr(settings, "CUSTOMER_AUTH_MODE", None) == "local_test")
+    if not getattr(settings, "LOCAL_LOGIN_KEY", None):
+        return False
+    mode = getattr(settings, "CUSTOMER_AUTH_MODE", None)
+    if getattr(settings, "ODE_REHEARSAL", False):
+        return (not settings.ODE_DISPOSABLE and mode=="rehearsal_pipe" and not settings.ODE_DISPLAY_TEST_CODE
+                and isinstance(getattr(settings, "LOGIN_DELIVERY", None), HarnessDelivery))
+    return getattr(settings, "ODE_DISPOSABLE", False) and mode=="local_test"
 
 
 def require_local():
@@ -56,6 +62,27 @@ class LocalMailbox:
             raise KeyError("superseded test message")
         del self._messages[phone]
         return code
+
+
+class HarnessDelivery:
+    """Only the supervising test harness can collect a message, once. Never an HTTP view."""
+    def __init__(self):
+        self.lock = Lock()
+        self.pending = {}
+
+    def send(self, phone, challenge, code):
+        require_local()
+        if self is not settings.LOGIN_DELIVERY or not settings.ODE_REHEARSAL:
+            raise ValueError("wrong harness")
+        with self.lock:
+            self.pending[phone] = (monotonic()+settings.LOGIN_CODE_SECONDS, str(challenge), code)
+
+    def take(self, phone):
+        with self.lock:
+            message = self.pending.pop(phone, None)
+            if message and message[0] > monotonic():
+                return message[1:]
+        return None
 
 
 mailbox = LocalMailbox()
@@ -101,7 +128,10 @@ def challenge(phone, purpose, origin, clock, delivery: CodeDelivery | None = Non
     # a fresh permitted send supersedes the undelivered generation.
     def deliver():
         try:
-            (delivery if delivery is not None else mailbox).send(phone, challenge_id, code)
+            if getattr(settings, "ODE_REHEARSAL", False):
+                settings.LOGIN_DELIVERY.send(phone, challenge_id, code)
+            else:
+                (delivery if delivery is not None else mailbox).send(phone, challenge_id, code)
         except Exception:
             raise Denied(503, "verification_unavailable") from None
     transaction.on_commit(deliver)

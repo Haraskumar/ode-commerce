@@ -8,6 +8,12 @@
 
 Use the [private Windows runbook](LOCAL_OWNER.md) on a dedicated synthetic cluster. The console has no web application, checkout login or customer authentication. Local enrolment requires the existing invitation and password checks plus proof of a privately supplied new authenticator key, all in one transaction. It issues no cookie. The provisioning login can confirm an initial factor only; it cannot replace an enrolled factor or release a hold. Account administration retains the existing owner checks, throttling and single-use TOTP steps. Site grants are limited to the selected site or its individual shops. The owner is not automatically an operator.
 
+## Persistent rehearsal boundary
+
+Only the [separate test profile](LOCAL_OWNER.md#readiness-03--persistent-rehearsal) enables `rehearsal_pipe`. Dedicated non-inheriting staff/customer roles, host-only cookies on **different hostnames** (ports isolate origins, not cookies), exact HTTPS origins and CSRF, synthetic address encryption and distinct factor, proof and login keys. No synthetic actor headers or owner credentials in workers. Use dedicated browser profiles; other loopback services on the same hostname could receive cookies on other ports. Trust the local OS account and binaries, never a shared desktop.
+
+Customer challenge delivery uses the existing `CodeDelivery.send(phone, challenge, code)` once after commit, to an in-memory test sink drained by the supervisor over an inherited one-way Windows pipe. No browser mailbox, disk spool, OTP logging or background retries. A timeout after possible acceptance returns generic 503 without reversing budgets or granting a session. An explicit resend supersedes that challenge. Unconfigured non-test login and verification stay disabled. D05 needs approved sender, template, consent, cost limits, protected credentials, provider sandbox, per-challenge deduplication and authenticated receipt/uncertain-outcome reconciliation before integration. Delivery acceptance is not verification. No account merge, hold release, live SMS or MFA fallback.
+
 ## Local workforce accounts
 
 [Local contract](API_SPEC.md#local-workforce-authentication) · [Permissions](PERMISSIONS.md#workforce-enforcement) · [Review evidence](TESTING.md#workforce-checkpoint). Disposable, fictional identities only. This is not live identity proofing, a production key service or approval of recovery policy.

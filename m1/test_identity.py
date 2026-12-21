@@ -43,6 +43,27 @@ class IdentityTests(unittest.TestCase):
         r = self.verify(self.message(phone,client),client)
         self.assertEqual((r.status_code,r.json()), (200,{"authenticated":True}))
 
+    @override_settings(LOCAL_LOGIN_KEY="isolated-fixture-budget")
+    def test_delivery_timeout_after_acceptance_and_delayed_resend(self):
+        phone = "+12025550184"
+        deliveries = []
+        def accepted(*args):
+            self.assertFalse(connection.in_atomic_block)
+            deliveries.append(args)
+            raise TimeoutError("private provider diagnostic")
+
+        with patch.object(mailbox, "send", side_effect=accepted):
+            response = self.send(phone)
+        self.assertEqual((response.status_code,response.json()), (503,{"error":"verification_unavailable"}))
+        self.assertEqual(len(deliveries), 1)
+        _, old, code = deliveries[0]
+        replacement = self.message(phone)
+        self.assertEqual(self.verify({"challengeId":str(old),"purpose":LOGIN,"code":code}).status_code,401)
+        with override_settings(ODE_DISPOSABLE=False,ODE_REHEARSAL=True,CUSTOMER_AUTH_MODE="rehearsal_pipe",
+                               LOGIN_DELIVERY=None):
+            self.assertEqual(self.verify(replacement).status_code,404)
+        self.assertEqual(self.verify(replacement).status_code,200)
+
     def test_identity_wrong_purpose_resend_and_expiry(self):
         phone = "+12025550111"
         old = self.message(phone)

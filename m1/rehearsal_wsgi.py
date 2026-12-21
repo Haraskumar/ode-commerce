@@ -52,7 +52,11 @@ def application_factory():
                    ODE_DEMO_SITE=site, ODE_SHIFT_INSTANCE=instance, DELIVERY_SECRET=secret("DELIVERY"),
                    ALLOWED_HOSTS=["localhost" if customer else "127.0.0.1"])
     if customer:
-        options.update(CUSTOMER_AUTH_MODE="local_test", LOCAL_LOGIN_KEY=secret("LOGIN"))
+        from .identity import HarnessDelivery
+        if not env.get("ODE_SHIFT_PIPE"):
+            raise ValueError("no private test channel")
+        options.update(CUSTOMER_AUTH_MODE="rehearsal_pipe", LOCAL_LOGIN_KEY=secret("LOGIN"),
+                       LOGIN_DELIVERY=HarnessDelivery())
     else:
         options.update(WORKFORCE_ACTIVE="local", WORKFORCE_KEYS=json.dumps({"local":secret("FACTOR")}))
     options["DATABASES"]["default"]["NAME"] = DB
@@ -93,7 +97,15 @@ def serve(folder):
         thread.start()
         try:
             print("ready", flush=True)
-            sys.stdin.readline()
+            if settings.ODE_BROWSER_DEMO:
+                from multiprocessing.connection import PipeConnection
+                with PipeConnection(int(os.environ.pop("ODE_SHIFT_PIPE")), readable=False) as sender:
+                    for line in sys.stdin:
+                        if re.fullmatch("[0-9]{2}", line.strip()):
+                            message = settings.LOGIN_DELIVERY.take("+120255501"+line.strip())
+                            sender.send_bytes(json.dumps(message).encode())
+            else:
+                sys.stdin.readline()
         finally:
             server.shutdown()
             thread.join()
