@@ -1,5 +1,18 @@
 # Pilot test strategy
 
+## Readiness 03 verification
+
+Run from the repository root after [setup](../README.md#run-the-synthetic-m1-checkout-on-windows). Keep 8765/8766 untouched. In addition to the seven-stage [combined check](#readiness-01-local-release-checks), run these two standalone checks once on the same candidate:
+
+```powershell
+.\.venv\Scripts\python.exe -m m1.sandbox delivery-upgrade
+.\.venv\Scripts\python.exe -m m1.test_rehearsal
+```
+
+- Upgrade seeds historical states before the new views exist, then migrates through 0027, 0028 and the current leaf. Compare frozen identities, grants, orders, receipts, claims and custody. The test-only pre-0028 fixture emulates admission before the new tables; current writers never tolerate a missing schema.
+- The persistent test creates a fresh site, uses owner MFA with a controlled factor clock, separate real TLS cookie jars, test authenticator secrets and a private delivery pipe. Discard the ₹120 response body, pause, restart, verify one order/booking, replay and conflict, then pack, reassign, deliver, reconcile 12000 paise and resume. Test a new shortage, two customers and shops, revoked sessions, stock, outage and recovery. Keep an idle verified TLS preconnection open and require a second connection to reach liveness; the shared loopback handler bounds idle socket reads without extending the browser test timeout. Independent DB checks, no browser automation in this test. Runtime directories are retained stopped, not reused.
+- Focused sandbox arguments: `test --match IntakeTests` (both real lock orders), `test --match m1.test_direct` (AT-05/06/09/10/13, shortage vs cancellation/handover and review), `test --match m1.test_identity` (delayed/uncertain sends, contention, expiry and revocation), `test --match test_health_bounded_and_redacted` and `test --match test_assignment_seen_role_transitions`. Browser smokes include R02-01–05 with synthetic event/response injection. No provider sandbox, public host, physical phone or translation sign-off.
+
 ## Readiness 02: recovery and queue visibility
 
 Use the same Windows setup and [single combined runner](#readiness-01-local-release-checks) below. Focused development checks use `-m m1.sandbox` with these arguments on isolated synthetic clusters:

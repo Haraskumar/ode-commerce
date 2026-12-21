@@ -31,6 +31,11 @@ class DemoServer(WSGIServer):
     # Windows permits two listeners to bind the same address with SO_REUSEADDR.
     allow_reuse_address = False
 
+    def use_tls(self, context):
+        # Accept must not block on a handshake before QuietHandler can bound
+        # the socket. Chrome may open a speculative connection and never use it.
+        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+
     def server_bind(self):
         try:
             super().server_bind()
@@ -41,6 +46,15 @@ class DemoServer(WSGIServer):
 
 
 class QuietHandler(WSGIRequestHandler):
+    timeout = 2  # Local idle socket I/O only; not an application or session deadline.
+
+    def handle(self):
+        try:
+            super().handle()
+        except (TimeoutError, ConnectionError, ssl.SSLError):
+            # Abandoned preconnects are not requests. Don't log peer details.
+            self.close_connection = True
+
     def log_message(self, *_args):
         # Do not log raw paths, query strings, cookies, Referer or request bodies.
         pass
@@ -132,7 +146,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=".tmp") as tmp:
         context, pin = tls_context(Path(tmp))
         with make_server("127.0.0.1", PORT, wrapped, server_class=DemoServer, handler_class=QuietHandler) as server:
-            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.use_tls(context)
             print(f"Fictional OTP browser demo: {ORIGIN}/ (Ctrl+C to stop)", flush=True)
             if "--smoke" not in sys.argv:
                 try:

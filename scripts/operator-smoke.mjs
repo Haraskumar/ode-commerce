@@ -629,6 +629,15 @@ try {
             await rider.click('[data-action="retry"]');
             await rider.ready();
             await rider.reload(card);
+            // Simulate the stale generation that could remain after reassignment away and back.
+            if (!await rider.evaluate(`(async()=>{
+                const order=view.querySelector("[data-order]").dataset.order;
+                const task=await request(auth+"tasks/"+order);
+                retry={info:"stale",assignment:{id:order,version:task.assignmentVersion-1}};
+                invalidateQueue();
+                await run(start,true);
+                return !retry && !view.querySelector("[data-action=retry]") && !view.textContent.includes("stale");
+            })()`)) throw Error("Stale generation retry restored");
             if (!await rider.evaluate('view.textContent.includes(t("seenByRider")) && !view.querySelector("[data-action=pickup],[data-action=markSeen]")'))
                 throw Error("Assignment acknowledgement did not persist or changed custody");
             await manager.focus();

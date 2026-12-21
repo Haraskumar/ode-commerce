@@ -1,5 +1,11 @@
 # Pilot database design: from checkout to cash handover
 
+## Readiness 03: admission and direct incidents
+
+[0029](../m1/migrations/0029_site_intake.sql) adds an owner-only site/version event log; `intake_state` returns the latest version and pause flag (initially 0/open). Lock the site in shared mode for each *new* checkout and exclusively for a change, then read in a separate statement. An exact prior key is resolved first. [0030](../m1/migrations/0030_followup.sql) adds one reported shortage per order, a limited hold view, decision/packing/release guards and one review per order and report version. Both event types retain actor, command intent and time without rewriting prior decisions. No financial or inventory backfill. The independent rehearsal initializer also stamps its own database with instance/site identity; no other profile gets this marker.
+
+Apply forward with role grants; test populated history using the [upgrade drill](TESTING.md#readiness-03-verification). Retain the stopped database, signed profile and external key on failure. Do not reverse audit history or roll back to an old writer that ignores pause or holds. Stop intake and workers, reconcile outstanding state, then use matching code/schema or a separately verified synthetic copy. No in-place upgrade command for an existing rehearsal or owner cluster is implied.
+
 ## Readiness 02: assignment receipt (0028)
 
 [0028](../m1/migrations/0028_assignment_seen.sql) adds an initially empty, insert-only (runtime) `assignment_seen` table. The order and assignment event version form the primary key and reference `delivery_event`; rider plus command key is unique. Record the rider, time and expected fulfilment version. The service locks the scoped purchase against reassignment and pickup; a trigger also checks the live rider grant, assignment, phase and versions. Read only the current generation. No inference from historical actions, backfill, checkout rewrite or custody/version change. The separate customer runtime has no table access on the paired listeners.

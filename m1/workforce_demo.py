@@ -55,7 +55,7 @@ def serve(folder, customer_site=None):
 
     with make_server("127.0.0.1",CUSTOMER_PORT if customer_site else PORT,handle,
                      server_class=DemoServer,handler_class=QuietHandler) as server:
-        server.socket = context.wrap_socket(server.socket,server_side=True)
+        server.use_tls(context)
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

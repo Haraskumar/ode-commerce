@@ -11,7 +11,7 @@ from django.urls import path
 from django.utils.cache import patch_vary_headers
 from django.views.decorators.http import require_GET
 
-from . import identity, urls
+from . import health, identity, urls
 from .web_config import AUTHORITY, COOKIE, ORIGIN
 
 ASSETS = Path(__file__).with_name("web_assets")
@@ -31,6 +31,7 @@ class LoopbackBoundary:
         return settings.ODE_BROWSER_DEMO and not settings.WORKFORCE_WEB and identity.local_enabled()
 
     def __call__(self, request):
+        health.begin(request)
         try:
             permitted = (self.enabled()
                          and not settings.M1_ALLOW_SYNTHETIC_ACTOR and request.is_secure()
@@ -53,6 +54,7 @@ class LoopbackBoundary:
         )
         if hasattr(response, "stylesheet_digest"):
             response["Content-Security-Policy"] += f"; style-src 'sha256-{response.stylesheet_digest}'"
+        health.finish(request, response)
         patch_vary_headers(response, ["Cookie"])
         return response
 
@@ -113,7 +115,10 @@ def demo_site(request):
     return JsonResponse({"siteId": site})
 
 
+health_patterns = [path("live", health.live), path("ready", health.ready)]
+
 urlpatterns = [
+    *health_patterns,
     path("", page),
     path("ui.js", script, {"name": "ui.js"}),
     path("customer-words.js", script, {"name": "customer-words.js"}),

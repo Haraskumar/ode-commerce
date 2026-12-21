@@ -5,7 +5,8 @@ from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from getpass import GetPassWarning, getpass
 import ctypes
-import hashlib
+from http.client import HTTPSConnection, HTTPException
+import ssl
 from multiprocessing import Pipe
 import hmac
 import json
@@ -64,6 +65,8 @@ class Shift:
         if self.data.resolve() != self.data or HOME.resolve() != HOME:
             raise ValueError("unexpected data path")
         self.master = bytes.fromhex(master)
+        if len(set(self.master)) < 16:
+            raise ValueError("use a random rehearsal key")
         self.marker = self.folder / "rehearsal.json"
 
     def derive(self, purpose):
@@ -224,6 +227,22 @@ def check_database(cur, instance, site, role):
             raise ValueError("runtime grant mismatch")
 
 
+def status(shift, cert):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=str(cert))
+    for label,host,port in (("customer","localhost",shift.customer),("staff","127.0.0.1",shift.staff)):
+        for path in ("live","ready"):
+            conn = HTTPSConnection("127.0.0.1",port,timeout=6,context=context)
+            try:
+                conn.request("GET","/"+path,headers={"Host":f"{host}:{port}"})
+                result = conn.getresponse()
+                print(label,path,result.status,result.getheader("X-Request-ID"))
+            except (OSError,HTTPException):
+                print(label,path,"listener/TLS unavailable")
+            finally:
+                conn.close()
+
+
 def supervise(shift):
     while True:
         with shift.running():
@@ -245,7 +264,7 @@ def supervise(shift):
                     if command == "owner":
                         local_owner.console()
                     if command == "status":
-                        print({role: child.poll() is None for role,child in workers.items()})
+                        status(shift,cert)
         if command == "stop":
             return
 

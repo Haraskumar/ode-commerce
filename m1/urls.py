@@ -97,13 +97,16 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
             except (ValueError, RecursionError, RequestDataTooBig):
                 return JsonResponse({"error": "invalid_request"}, status=400)
             except Denied as exc:
+                if exc.status==503:
+                    request.ode_category = "verification_or_key_unavailable"
                 return JsonResponse(exc.body, status=exc.status)
             except DatabaseError as exc:
                 code = getattr(exc.__cause__, "sqlstate", None)
                 transient = (code in ("40001", "40P01", "55P03") or (code or "").startswith("08")
                              or (code is None and isinstance(exc, (InterfaceError, OperationalError))))
+                request.ode_category = "database_retryable" if transient else "database_rejected"
                 return JsonResponse({"error": "unavailable" if transient else failure,
-                                     "reference": str(uuid4())}, status=503 if transient else 500)
+                                     "reference": getattr(request,"ode_reference",None) or str(uuid4())}, status=503 if transient else 500)
         return handle
     return decorate
 

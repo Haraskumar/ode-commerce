@@ -9,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from . import delivery, identity, packing, urls, workforce
 from .checkout import first, rows
-from .web import ASSETS, LoopbackBoundary, bootstrap
+from .web import ASSETS, LoopbackBoundary, bootstrap, health_patterns
 from .web_config import ORIGIN, WORKFORCE_COOKIE
 
 
@@ -161,6 +161,7 @@ def asset(request,name,kind):
 
 
 urlpatterns = [
+    *health_patterns,
     path("",asset,{"name":"workforce.html","kind":"text/html"}),
     path("ui.css",asset,{"name":"ui.css","kind":"text/css"}),
     path("ui.js",asset,{"name":"ui.js","kind":"text/javascript"}),

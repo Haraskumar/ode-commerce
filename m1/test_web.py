@@ -60,6 +60,28 @@ class WebTests(unittest.TestCase):
         self.enterContext(override_settings(**WEB_SETTINGS, ODE_BROWSER_DEMO=True, ODE_DISPLAY_TEST_CODE=False))
         self.a = Browser()
 
+    def test_health_bounded_and_redacted(self):
+        from unittest.mock import patch
+        from django.db import OperationalError
+        from uuid import UUID
+        marker = "SYNTHETIC_PRIVATE_MARKER"
+        with patch("m1.health.connection.cursor",side_effect=OperationalError(marker)):
+            self.assertEqual(self.a.get("/live").json(),{"ok":True})
+            with self.assertLogs("ode.health",level="ERROR") as logs:
+                failed = self.a.get("/ready?private="+marker,HTTP_X_REQUEST_ID=marker,HTTP_COOKIE="test="+marker)
+            reference = failed["X-Request-ID"]
+            self.assertEqual(str(UUID(reference)),reference)
+            self.assertEqual((failed.status_code,failed.json()),(503,{"ok":False}))
+            self.assertIn(reference,logs.output[0])
+            self.assertNotIn(marker,str(logs.output)+str(failed.headers)+str(failed.content))
+        recovered = self.a.get("/ready")
+        self.assertEqual((recovered.status_code,recovered.json()),(200,{"ok":True}))
+        self.assertNotEqual(recovered["X-Request-ID"],reference)
+        with patch("m1.health.dependencies",side_effect=ValueError(marker)), self.assertLogs("ode.health") as logs:
+            self.assertEqual(self.a.get("/ready").status_code,503)
+            self.assertIn("configuration_or_grants",logs.output[0])
+            self.assertNotIn(marker,logs.output[0])
+
     def test_occupied_demo_port_fails_at_bind(self):
         from .browser_demo import DemoServer, QuietHandler
         with DemoServer(("127.0.0.1",0),QuietHandler) as occupied:

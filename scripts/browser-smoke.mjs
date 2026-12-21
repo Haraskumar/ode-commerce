@@ -323,6 +323,28 @@ try {
         if (!await read('!$("order-stop").textContent && !sessionStorage.length && !creates'))
             throw Error("Private stop retained or duplicate checkout attempted");
         if (!await read(`(async()=>{
+            const transport=window.fetch;
+            let release, started;
+            const waiting=new Promise(resolve=>started=resolve);
+            window.fetch=async (...args)=>{
+                window.fetch=transport;
+                const response=await transport(...args);
+                await new Promise(resolve=>{release=resolve;started();});
+                return response;
+            };
+            const late=run(()=>historyPage());
+            await waiting;
+            Object.defineProperty(document,"hidden",{value:true,configurable:true});
+            document.dispatchEvent(new Event("visibilitychange"));
+            release();
+            await late;
+            if ($("history-list").childElementCount) return false;
+            Object.defineProperty(document,"hidden",{value:false,configurable:true});
+            document.dispatchEvent(new Event("visibilitychange"));
+            return true;
+        })()`)) throw Error("Hidden tab accepted a late history response");
+        await ready("history");
+        if (!await read(`(async()=>{
             $("reference").value="partial";
             $("reference").oninput();
             Object.defineProperty(document,"hidden",{value:true,configurable:true});

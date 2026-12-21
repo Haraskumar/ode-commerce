@@ -92,7 +92,7 @@ def serve(folder):
         return app(environ, start_response)
 
     with make_server("127.0.0.1", port, https, server_class=DemoServer, handler_class=QuietHandler) as server:
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.use_tls(tls)
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -104,6 +104,7 @@ def serve(folder):
                         if re.fullmatch("[0-9]{2}", line.strip()):
                             message = settings.LOGIN_DELIVERY.take("+120255501"+line.strip())
                             sender.send_bytes(json.dumps(message).encode())
+                            del message
             else:
                 sys.stdin.readline()
         finally:

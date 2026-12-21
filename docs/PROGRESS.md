@@ -129,5 +129,9 @@ Final combined verification passed all seven stages (163 sandbox tests, both sta
 
 At `5533a2c` plus the owner's uncommitted fixes, a verified clean profile needed the full reference (list GET 405) despite exact same-tab recovery working. [Order recovery](API_SPEC.md#verified-order-recovery) now lists only the session owner's purchases and reopens existing tracking. The operator portals revalidate pending work and use [assignment receipts](DATABASE_SCHEMA.md#readiness-02-assignment-receipt-0028) without moving custody. [Focused browser and permission checks](TESTING.md#readiness-02-recovery-and-queue-visibility) passed. No live communication, payment, launch or release decision. Keep the [staffed watch](OPERATIONS.md#staffed-queue-watch).
 
+## 21 December 2026 — Readiness 03, local only, pending Helium review
+
+Preserved the reviewed uncommitted R02 candidate on 5533a2c. Corrected retry generation checks, overdue counts, private history resume, recovery state/refusal and effective receipt grants. [Dedicated synthetic shift](LOCAL_OWNER.md#readiness-03--persistent-rehearsal), test-only challenge delivery, owner intake gate, shop shortage hold, manager review and [recovery runbook](OPERATIONS.md#persistent-synthetic-shift) added. Focused PostgreSQL/Chrome checks and TLS restart, COD and DB outage drills passed during development. See [verification procedure](TESTING.md#readiness-03-verification) for scope. No automatic resolution, real provider, production server, deployment or launch approval.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

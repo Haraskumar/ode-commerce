@@ -1,4 +1,5 @@
 """Standalone real HTTPS rehearsal: always allocate a fresh marked cluster and ports."""
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from http.client import HTTPSConnection
 from http.cookies import SimpleCookie
@@ -15,7 +16,7 @@ import pyotp
 
 from . import local_owner
 from .checkout import IST
-from .rehearsal import DB, Shift
+from .rehearsal import DB, Shift, check_database
 
 AREA = "Bayad, Aravalli, Gujarat"
 
@@ -31,7 +32,7 @@ class Portal:
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.tls.load_verify_locations(cafile=str(cert))
 
-    def request(self, path, data=None, status=200, *, method="POST", key=None):
+    def request(self, path, data=None, status=200, *, method="POST", key=None, lose_body=False):
         headers = {"Origin":"https://"+self.host}
         if data is not None:
             headers.update({"X-CSRFToken":self.request(self.auth+"csrf")["csrfToken"],
@@ -44,9 +45,11 @@ class Portal:
             conn.request("GET" if data is None else method, path,
                          None if data is None else json.dumps(data), headers)
             response = conn.getresponse()
-            body = response.read()
             if response.status!=status or "no-store" not in response.getheader("Cache-Control",""):
                 raise AssertionError(f"Expected protected {status}, got {response.status} at {path.split('?')[0]}")
+            if lose_body:
+                return None
+            body = response.read()
             for name, header in response.getheaders():
                 if name.lower()=="set-cookie":
                     for k,v in SimpleCookie(header).items():
@@ -149,7 +152,7 @@ class Rehearsal(unittest.TestCase):
         self.payload, self.key = self.quote(), str(uuid4())
         self.stale = self.quote()
         # Simulate loss after the server commits; never use the response to recover.
-        self.buyer.request("/v1/orders",self.payload,201,key=self.key)
+        self.buyer.request("/v1/orders",self.payload,201,key=self.key,lose_body=True)
         self.owner("intake pause 0 shift_check")
         self.assertTrue(self.owner("intake pause 0 shift_check")["replay"])
         self.intake(True,1)
@@ -161,6 +164,8 @@ class Rehearsal(unittest.TestCase):
             portal.trust(cert)
         self.revoked.request("/v1/workforce/session",status=401)
         self.intake(True,1)
+        for portal in (self.manager,self.buyer):
+            self.assertEqual(portal.request("/ready"),{"ok":True})
         call = self.buyer.request
         self.assertEqual(call("/v1/orders",self.stale,409)["error"],"intake_paused")
         self.assertEqual(call("/v1/orders",self.stale,409,key=self.key)["error"],"key_conflict")
@@ -233,6 +238,11 @@ class Rehearsal(unittest.TestCase):
         with shift.running():
             shift.owner()
             self.provision()
+            with self.db() as db:
+                with self.assertRaises(ValueError):
+                    check_database(db.cursor(),uuid4(),shift.site,"ode_checkout")
+                with patch("m1.rehearsal.migrations",return_value=[]), self.assertRaises(ValueError):
+                    check_database(db.cursor(),shift.instance,shift.site,"ode_checkout")
             for role, table in (("ode_operator","customer_session"),("ode_checkout","workforce_session")):
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db(role) as db:
                     db.execute("SELECT 1 FROM "+table+" LIMIT 0")
@@ -242,6 +252,11 @@ class Rehearsal(unittest.TestCase):
                 for portal in (self.buyer, self.manager):
                     portal.trust(cert)
                     portal.request("/")
+                # Browsers may preconnect and send no request. An idle TLS client
+                # must not monopolize the only listener or prevent a clean stop.
+                with socket.create_connection(("127.0.0.1", shift.staff),timeout=8) as tcp:
+                    with self.manager.tls.wrap_socket(tcp,server_hostname="127.0.0.1"):
+                        self.assertEqual(self.manager.request("/live"),{"ok":True})
                 self.buyer.request("/v1/carts",status=401)
                 self.manager.request("/v1/workforce/session",status=401)
                 first = self.challenge(self.buyer, workers)
@@ -256,6 +271,8 @@ class Rehearsal(unittest.TestCase):
             self.other.trust(cert)
             self.other.request("/v1/auth/customer/verify", delayed)
             self.assertEqual(self.other.request("/v1/orders")["orders"],[])
+            committed, = self.buyer.request("/v1/orders")["orders"]
+            self.other.request("/v1/orders/"+committed["orderId"],status=404)
             self.other.request("/v1/auth/logout", {})
             self.other.request("/v1/orders", status=401)
             self.buyer.request("/v1/orders")
@@ -263,10 +280,23 @@ class Rehearsal(unittest.TestCase):
             with self.db() as db:
                 self.assertEqual(db.execute("SELECT count(*),sum(units) FROM partner_free_stock").fetchone(), (2,20))
             self.finish(cert)
-        with shift.running(), shift.listeners() as (_, cert):
-            self.manager.trust(cert)
-            self.intake(False,2)
-            self.close()
+        # Stop this test database only, leaving both WSGI workers alive.
+        with ExitStack() as workers:
+            with shift.running():
+                _, cert = workers.enter_context(shift.listeners())
+                for portal in (self.manager,self.buyer):
+                    portal.trust(cert)
+                    portal.request("/ready")
+                self.intake(False,2)
+                self.close()
+            for portal in (self.manager,self.buyer):
+                self.assertEqual(portal.request("/live"),{"ok":True})
+                self.assertEqual(portal.request("/ready",status=503),{"ok":False})
+            with shift.running():
+                for portal in (self.manager,self.buyer):
+                    portal.request("/ready")
+                self.close()
+        print("PASS live/ready through stopped and recovered PostgreSQL; pause remains healthy")
         print("PASS TLS MFA: one 12000 checkout and slot, pause/restart/replay, reassignment, COD 12000/12000, resume, restart")
 
 

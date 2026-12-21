@@ -712,11 +712,13 @@ function discardQuote() {
     $("retry").disabled=$("retry").hidden=true;
 }
 async function reviewOrder() {
-    await loadSite();
-    if (!$("intake-note").hidden) throw {code:"intake_paused"};
     if (!areaReady()) throw {code:"areaUnavailable"};
     if (addressChanged()) return editAddress("basket");
     if (!packs() || cart.estimate.payablePaise==null || cart.estimate.requiresConsolidation) return;
+    // Opening the editor is local; check admission only when actually requesting a quote.
+    const site=await api("/v1/site?siteId="+encodeURIComponent(siteId));
+    $("intake-note").hidden=!site.intakePaused;
+    if (site.intakePaused) throw {code:"intake_paused"};
     try {
         quote=await api("/v1/address-quotes",{cartId:cart.cartId,cartVersion:cart.cartVersion,
             addressId:destinationId,addressVersion:destinationVersion,delivery:"immediate",locality:destination.locality});
@@ -816,10 +818,15 @@ async function submit() {
     $("query").value="";
     filter="all";
     renderShopping();
-    tracked=receipt;
+    tracked=null;
     show("orders");
+    if (document.hidden) {
+        clearOrders();
+        resumeOrder={id:orderedId};
+        return;
+    }
     await track(orderedId);
-    if (tracked.state==="received") status("ordered","placed");
+    if (tracked.state==="received" && !tracked.onHold) status("ordered","placed");
 }
 action("submit",submit);
 action("recover",submit);
@@ -945,7 +952,7 @@ function renderTracking() {
     if (!o) return;
     $("order-number").textContent="#"+short(o.orderId);
     const stage=o.onHold ? o.partnerState : o.deliveryTask || o.partnerState || o.state;
-    const heading=o.state==="received" && o.partnerState ? "received" : "orderStatus";
+    const heading=o.state==="received" && o.partnerState && !o.onHold ? "received" : "orderStatus";
     box.append(group("row",el("strong",t(heading)),badge(stage)),el("p",o.orderId,"reference minor"));
     if (o.notice) {
         const message=o.deliveryTask==="failed"?t("failedHelp"):o.route==="shop_direct"?

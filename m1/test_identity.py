@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 from threading import Event
 from time import monotonic, sleep
+import secrets
 import unittest
 from unittest.mock import patch
 
@@ -43,7 +44,7 @@ class IdentityTests(unittest.TestCase):
         r = self.verify(self.message(phone,client),client)
         self.assertEqual((r.status_code,r.json()), (200,{"authenticated":True}))
 
-    @override_settings(LOCAL_LOGIN_KEY="isolated-fixture-budget")
+    @override_settings(LOCAL_LOGIN_KEY=secrets.token_hex(32))
     def test_delivery_timeout_after_acceptance_and_delayed_resend(self):
         phone = "+12025550184"
         deliveries = []

@@ -90,6 +90,7 @@ async function run(fn,passive=false) {
         if (session && !passive) armTimeout();
         if (notice.textContent===t("working")) status();
     } catch (err) {
+        if (before!==epoch && retry?.invalidated) return;
         if (err.status===401 && session && (tab!=="security" ||
                 !await request(auth+"session").then(s=>s.principalId===session.principalId).catch(()=>false))) {
             forget(); signIn(); status(t("expired"),true);
@@ -724,6 +725,7 @@ function invalidateQueue() {
     clearTimeout(refreshTimer);
     if (dialog.open) dialog.close();
     $("confirm-info").textContent="";
+    $("identity").replaceChildren();
     if (retry) {
         retry.invalidated=true;
         if (retry.assignment) retry.info="";
