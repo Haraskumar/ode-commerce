@@ -87,6 +87,10 @@ Only **init** creates a fresh UUID directory under ignored `.tmp/m1-rehearsals`,
 
 **start** requires the selected site. Keep the supervisor open. Use separate profiles for the customer (localhost), vendors, manager and rider (127.0.0.1). Check the displayed certificate SHA-256 before trusting only these origins; restart generates another certificate. After requesting a customer login code, type `code` in the private supervisor. A one-time Windows test dialog shows the current fictional delivery for this browser number; never share, capture or transcribe it. Dismiss promptly. Restart erases uncollected deliveries, not challenge/budget/session records. Type `status`, `owner` (then `quit` to return), `restart` or `stop`. Restart cycles both workers and PostgreSQL, never provisioning, migrating or changing ports. Start again with the same ID after stop. The restricted WSGI application factory is for the loopback launcher; the bundled single-request server is not a staging or production host. No LAN, live SMS or real money.
 
+### Pause new purchases only
+
+In `owner`, use `intake status`. With the observed version use e.g. `intake pause 0 shift_check` and later `intake resume 1 close_checked`. Each requires fresh owner MFA. Use a non-personal reason code (3–48 lowercase letters/underscores, first a letter). Retry the identical command with fresh proof, not an incremented version. A replay reports the current state without overwriting later action. Managers read the site banner on Board; no manager write grant. Refresh after handoffs. See [operations](OPERATIONS.md).
+
 ## Continuation contract
 
 N1B adds immutable business SKU codes (`0025_catalogue_import.sql`), multilingual metadata provisioning, create-only CSV `initial_verified_stock`, exact INR rupee parsing, atomic owner CSV import (`m1.catalogue_import`), and owner-friendly `stock-add` / `stock-free` reconciliation. See [CATALOGUE_IMPORT.md](CATALOGUE_IMPORT.md) and the sample template [docs/templates/catalogue-sample.csv](templates/catalogue-sample.csv).

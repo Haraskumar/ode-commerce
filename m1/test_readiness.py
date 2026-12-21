@@ -15,6 +15,48 @@ from .vendor_fixture import Shop
 REPORT = "/v1/staff/delivery/daily-cod"
 
 
+class IntakeTests(unittest.TestCase):
+    def test_intake_lock_order_replay_and_isolation(self):
+        from . import intake
+        from .lock_fixture import observe_overlap
+        from psycopg import errors
+
+        with fixture_db() as db:
+            actor = db.execute("SELECT principal_id FROM workforce_account WHERE is_owner").fetchone()
+            if not actor:
+                actor = (insert(db,"principal",enabled=True),)
+                db.execute("INSERT INTO workforce_account(principal_id,login,is_owner) VALUES (%s,'shiftowner',true)",actor)
+            with self.assertRaises(errors.InsufficientPrivilege), db.transaction():
+                db.execute("SET LOCAL ROLE ode_checkout")
+                db.execute("SELECT * FROM ode_setup.intake_event")
+
+        def pause():
+            with fixture_db() as db:
+                return intake.record(db.cursor(),actor[0],basket.site,True,0,"site_check")
+
+        basket = Basket()
+        blocked, response = observe_overlap(self,intake,"lock",pause,basket.post)
+        self.assertTrue(blocked["paused"])
+        self.assertEqual(checked(response,409)["error"],"intake_paused")
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT booked FROM slot WHERE id=%s",(basket.slot,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT held FROM lot WHERE id=%s",(basket.lot,)).fetchone(),(0,))
+        other = Basket()
+        _, manager = staff(other,"manager")
+        statuses = checked(manager.get("/v1/staff/intake"),200)["sites"]
+        self.assertEqual(statuses,[{"siteId":str(other.site),"paused":False,"version":0}])
+        basket = other
+        response, paused = observe_overlap(self,intake,"lock",basket.post,pause)
+        receipt = checked(response,201)
+        self.assertTrue(paused["paused"])
+        self.assertEqual(checked(basket.post(),200),receipt)
+        self.assertEqual(checked(basket.post(cartVersion=3),409)["error"],"key_conflict")
+        checked(basket.post("fresh"),409)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("SELECT booked FROM slot WHERE id=%s",(basket.slot,)).fetchone(),(1,))
+            self.assertEqual(db.execute("SELECT held FROM lot WHERE id=%s",(basket.lot,)).fetchone(),(1,))
+
+
 class PilotTests(unittest.TestCase):
     def setUp(self):
         self.j = j = PartnerJourney()

@@ -1,5 +1,7 @@
 "use strict";
 const words = {
+    intake_paused:["New orders paused. Existing orders continue.","નવા ઓર્ડર બંધ છે. અગાઉના ઓર્ડર ચાલુ છે.","नए ऑर्डर रुके हैं। पुराने ऑर्डर जारी हैं।"],
+    intake_open:["Taking new orders","નવા ઓર્ડર સ્વીકારીએ છીએ","नए ऑर्डर लिए जा रहे हैं"],
     demo:["Local demo only · No SMS or payment","માત્ર ડેમો · SMS કે ચુકવણી નહીં","सिर्फ़ डेमो · कोई SMS या भुगतान नहीं"],
     verifyPhone:["Verify your phone","ફોન ચકાસો","फ़ोन सत्यापित करें"],
     demoPhone:["Use this fictional customer number to try the shop.","ખરીદી અજમાવવા આ કાલ્પનિક નંબર વાપરો.","खरीदारी आज़माने के लिए यह काल्पनिक नंबर इस्तेमाल करें।"],

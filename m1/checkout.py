@@ -171,6 +171,8 @@ def submit(actor: UUID, key: str, payload: dict, clock):
             if prior["input_digest"] != digest:
                 raise Denied(409, "key_conflict")
             return 200, json.loads(prior["response"])
+        from .intake import require_open
+        require_open(cur, q["site_id"])
         if settings.ODE_BROWSER_DEMO and not first(cur,"SELECT m5_has_destination(%s,%s) AS bound",
                                                    (actor,q["id"]))["bound"]:
             raise Denied(409,"address_required")

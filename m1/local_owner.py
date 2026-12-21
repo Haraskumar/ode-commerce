@@ -153,6 +153,9 @@ def execute(line: str):
         login, *grant = args
         return workforce_admin.manage(*credentials(), action, login, invitation=invitation,
                                       role=grant[0] if grant else None, scope=UUID(grant[1]) if grant else None)
+    if action == "intake":
+        from .intake import owner
+        return owner(credentials(), args)
     if action == "import":
         from . import catalogue_import
         if len(args) not in (3, 4, 5):
@@ -189,7 +192,7 @@ def console() -> None:
           "sku-meta-preview CODE NAME_EN NAME_GU NAME_HI BRAND CATEGORY ALIASES | "
           "sku-meta CODE ... HASH | offer | offer-code | stock | stock-add OFFER DELTA REF | "
           "stock-free OFFER UNALLOCATED CEILING|none COMMITTED [REF] | "
-          "import SELLER FILE dry-run|apply [--update-master [HASH]] | show | quit")
+          "import SELLER FILE dry-run|apply [--update-master [HASH]] | intake status | intake pause/resume VERSION REASON | show | quit")
     while True:
         line = input("owner> ").strip()
         if line == "quit":

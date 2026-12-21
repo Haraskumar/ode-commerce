@@ -556,7 +556,14 @@ def owner_stop(request, actor, clock, order_id):
         return 200, {"locality":stop["locality"],**addresses.unpack(stop)}
 
 
+@api("GET", staff=True)
+def intake_status(request, actor, clock):
+    from .intake import manager
+    return 200, {"sites":manager(actor)}
+
+
 operator_patterns = [
+    path("v1/staff/intake", intake_status),
     path("v1/staff/direct-followup", direct_followup),
     path("v1/staff/delivery/daily-cod", daily_cash_report),
     path("v1/vendor/requests/<str:order_id>/collection", shop_collection),

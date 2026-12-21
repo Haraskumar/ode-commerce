@@ -48,7 +48,9 @@ def site_area(site_id):
             raise Denied(404, "not_found")
         active = bool(row["active"])
         areas = [parse_area(row["locality"])] if active else []
-        return {"siteId": row["id"], "zoneId": row["zone_id"], "active": active, "areas": areas}
+        from .intake import state
+        return {"siteId": row["id"], "zoneId": row["zone_id"], "active": active, "areas": areas,
+                "intakePaused":state(cur,site_id)["paused"]}
 
 
 def service_site(cur, site_id, *, owned_cart=False):

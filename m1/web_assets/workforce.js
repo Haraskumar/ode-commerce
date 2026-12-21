@@ -437,9 +437,12 @@ function compareOrders(a,b) {
     return urgency(a)-urgency(b) || timestamp(a.readyEstimate)-timestamp(b.readyEstimate) || a.orderId.localeCompare(b.orderId);
 }
 async function managerBoard(box) {
+    const {sites}=await request(staff+"intake");
+    for (const site of sites) box.append(el("p",t("site")+" "+short(site.siteId)+" · "+
+        t(site.paused?"intake_paused":"intake_open"),site.paused?"note":"minor"));
     const entries=await pages(auth+"board","orders");
     entries.sort(compareOrders);
-    if (!entries.length) return;
+    if (!entries.length) {box.append(empty("empty",sectionsIcons.board)); return;}
     const queue=group("queue"), detail=group("detail");
     box.append(group("board",queue,detail));
     function selectOrder(o) {

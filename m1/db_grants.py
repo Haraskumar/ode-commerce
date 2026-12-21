@@ -6,6 +6,8 @@ def owner_grants(db):
     """Additional local console privileges only; never grant to the demo workers."""
     db.execute("""
         GRANT USAGE ON SCHEMA ode_setup TO ode_provision;
+        GRANT SELECT, INSERT(site_id,version,actor_id,paused,reason) ON ode_setup.intake_event TO ode_provision;
+        GRANT SELECT ON intake_state TO ode_provision;
         GRANT INSERT(actor_id,site_id,action,reason,target_id,details) ON ode_setup.event TO ode_provision;
         GRANT EXECUTE ON FUNCTION ode_setup.verify_stock(uuid,uuid,uuid,integer),
             ode_setup.init_stock(uuid,uuid,uuid,integer),

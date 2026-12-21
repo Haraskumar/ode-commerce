@@ -184,6 +184,7 @@ async function refreshAreaAndAddresses() {
 async function loadSite() {
     const info=await api("/v1/site?siteId="+encodeURIComponent(siteId));
     siteActive=Boolean(info.active);
+    $("intake-note").hidden=!info.intakePaused;
     serviceAreas=Array.isArray(info.areas)?info.areas:[];
     renderSiteRegion();
     syncLocalitySelect(destination?.locality);
@@ -711,6 +712,8 @@ function discardQuote() {
     $("retry").disabled=$("retry").hidden=true;
 }
 async function reviewOrder() {
+    await loadSite();
+    if (!$("intake-note").hidden) throw {code:"intake_paused"};
     if (!areaReady()) throw {code:"areaUnavailable"};
     if (addressChanged()) return editAddress("basket");
     if (!packs() || cart.estimate.payablePaise==null || cart.estimate.requiresConsolidation) return;
@@ -775,7 +778,7 @@ async function submit() {
         }
         if (recovering && ([400,401,403,404].includes(error.httpStatus) || error.code==="key_conflict")) throw error;
         if (![400,401,404].includes(error.httpStatus) && !["order_restricted","active_order_limit","address_required",
-            "cart_consumed","key_conflict","refresh_quote","refresh_stock","refresh_slot","refresh_cart",
+            "cart_consumed","key_conflict","intake_paused","refresh_quote","refresh_stock","refresh_slot","refresh_cart",
             "godown_consolidation_required"].includes(error.code)) throw error;
         // A definitive rejection invalidates this intent. Exit pending BEFORE optional refresh
         // so a failed metadata/catalogue refresh never traps the user on the pending screen.
@@ -787,6 +790,7 @@ async function submit() {
         show("shop");
         status("refresh-required",rejection,true);
         try {
+            if (error.code==="intake_paused") await loadSite();
             if (error.code==="refresh_slot") await refreshAreaAndAddresses();
             if (areaReady()) await browse();
         } catch {

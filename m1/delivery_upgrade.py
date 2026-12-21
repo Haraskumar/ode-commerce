@@ -51,6 +51,10 @@ def main():
     with fixture_db() as db:
         if db.execute("SELECT to_regclass('public.django_migrations')").fetchone()[0] is not None:
             raise RuntimeError("Refusing to change an existing database")
+    # Historical fixtures predate the intake view. Limit the legacy admission
+    # behaviour to this fresh, fenced upgrade process, before installing 0029.
+    legacy_intake = patch("m1.intake.require_open", return_value=None)
+    legacy_intake.start()
     call_command("migrate","m1","0008",interactive=False)
     packed = PackingOrder("+12025550166")
     checked(packed.assign(),200)
@@ -172,6 +176,8 @@ def main():
         blob = workforce_factor.LEGACY+nonce+tag+data
         db.execute("""INSERT INTO workforce_account(principal_id,login,password_hash,factor,last_step)
             VALUES (%s,'old-vendor',%s,%s,18)""",(j.shop.actor,make_password(secrets.token_urlsafe(32)),blob))
+    call_command("migrate","m1","0027",interactive=False)
+    legacy_intake.stop()
     call_command("migrate",interactive=False)
     call_command("migrate",interactive=False)
     with fixture_db() as db, override_settings(WORKFORCE_FACTOR_KEY=key.hex()):

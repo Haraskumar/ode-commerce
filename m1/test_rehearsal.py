@@ -4,6 +4,7 @@ from http.client import HTTPSConnection
 from http.cookies import SimpleCookie
 import json
 import secrets
+import socket
 import ssl
 import unittest
 from unittest.mock import patch
@@ -37,6 +38,8 @@ class Portal:
                             "Content-Type":"application/json","Idempotency-Key":key or str(uuid4())})
         headers["Cookie"] = "; ".join(f"{k}={v}" for k,v in self.cookies.items())
         conn = HTTPSConnection(self.host, context=self.tls, timeout=8)
+        # Force the actual IPv4 listener, retaining localhost for Host, SNI and certificate checks.
+        conn._create_connection = lambda address,*args: socket.create_connection(("127.0.0.1",address[1]),*args)
         try:
             conn.request("GET" if data is None else method, path,
                          None if data is None else json.dumps(data), headers)
@@ -62,7 +65,7 @@ class Rehearsal(unittest.TestCase):
 
     def owner(self, line, *hidden):
         self.instant += timedelta(seconds=31)
-        with patch("m1.workforce_factor.verification_time",return_value=self.instant):
+        with patch("m1.workforce.timezone.now",return_value=self.instant):
             return self.command(line, *hidden, self.password, self.device.at(self.instant))
 
     def provision(self):
@@ -98,6 +101,121 @@ class Rehearsal(unittest.TestCase):
         return psycopg.connect(host="127.0.0.1", port=self.shift.port, user=role, dbname=DB,
                                password=self.shift.derive(role), connect_timeout=3)
 
+    def onboard(self, cert, login, role, scope):
+        token = secrets.token_urlsafe(32)
+        actor = self.owner(f"create {login}", token)
+        self.owner(f"grant {login} {role} {scope}")
+        portal = Portal(self.shift, True)
+        portal.trust(cert)
+        result = portal.request(portal.auth+"activate",
+                                {"login":login,"invitation":token,"password":secrets.token_urlsafe(32)})
+        portal.request(portal.auth+"confirm", {"code":pyotp.parse_uri(result["provisioningUri"]).now()})
+        self.assertEqual(portal.request(portal.auth+"session")["principalId"], str(actor))
+        portal.actor = str(actor)
+        return portal
+
+    def quote(self):
+        call = self.buyer.request
+        site = str(self.shift.site)
+        address = str(uuid4())
+        call("/v1/addresses/"+address, {"expectedVersion":0,"saved":False,"siteId":site,"locality":AREA,
+             "address":"Fictional stop","landmark":"","contact":"Knock"},method="PUT")
+        cart = call("/v1/carts",{"siteId":site},201)
+        self.items = [{"offerId":offer,"quantity":qty} for offer,qty in zip(self.offers,(2,1))]
+        self.items.sort(key=lambda item:item["offerId"])
+        for item in self.items:
+            cart = call("/v1/carts/"+cart["cartId"]+"/items", item | {"cartVersion":cart["cartVersion"]})
+        q = call("/v1/address-quotes",{"cartId":cart["cartId"],"cartVersion":cart["cartVersion"],
+                 "delivery":"immediate","locality":AREA,"addressId":address,"addressVersion":1},201)
+        return {"quoteId":q["quoteId"],"cartVersion":q["cartVersion"],"method":"cod"}
+
+    def intake(self, paused, version):
+        result = self.manager.request("/v1/staff/intake")["sites"]
+        self.assertEqual(result,[{"siteId":str(self.shift.site),"paused":paused,"version":version}])
+
+    def begin(self, cert):
+        self.shop = self.onboard(cert,"alpha","vendor",self.sellers[0])
+        self.wrong = self.onboard(cert,"bravo","vendor",self.sellers[1])
+        self.manager = self.onboard(cert,"manager","manager",self.shift.site)
+        self.rider = self.onboard(cert,"rider","rider",self.shift.site)
+        self.alt = self.onboard(cert,"other","rider",self.shift.site)
+        self.people = [self.shop,self.wrong,self.manager,self.rider,self.alt]
+        for offer in self.offers:
+            self.shop.request("/v1/vendor/offers/"+offer+"/availability",
+                              {"expectedVersion":0,"indicativeQuantity":10},method="PUT")
+        self.intake(False,0)
+        self.rider.request("/v1/staff/intake",status=403)
+        self.manager.request("/v1/staff/intake",{},405)
+        self.payload, self.key = self.quote(), str(uuid4())
+        self.stale = self.quote()
+        # Simulate loss after the server commits; never use the response to recover.
+        self.buyer.request("/v1/orders",self.payload,201,key=self.key)
+        self.owner("intake pause 0 shift_check")
+        self.assertTrue(self.owner("intake pause 0 shift_check")["replay"])
+        self.intake(True,1)
+        self.wrong.request("/v1/workforce/logout",{})
+        self.revoked = self.onboard(cert,"revoked","rider",self.shift.site)
+        self.owner(f"revoke revoked rider {self.shift.site}")
+
+    def finish(self, cert):
+        for portal in self.people+[self.revoked]:
+            portal.trust(cert)
+        self.revoked.request("/v1/workforce/session",status=401)
+        self.intake(True,1)
+        call = self.buyer.request
+        self.assertEqual(call("/v1/orders",self.stale,409)["error"],"intake_paused")
+        self.assertEqual(call("/v1/orders",self.stale,409,key=self.key)["error"],"key_conflict")
+        receipt = call("/v1/orders",self.payload,key=self.key)
+        self.assertEqual((receipt["payablePaise"],receipt["feePaise"]),(12000,1000))
+        order = receipt["orderId"]
+        self.assertEqual([r["orderId"] for r in call("/v1/orders")["orders"]],[order])
+        with self.db() as db:
+            self.assertEqual(db.execute("""SELECT count(*),sum(booked),(SELECT count(*) FROM partner_request),
+                (SELECT count(*) FROM command_result) FROM purchase JOIN slot ON slot.id=slot_id""").fetchone(),(1,1,1,1))
+        shop = "/v1/vendor/requests/"+order+"/"
+        manager = "/v1/staff/delivery/orders/"+order+"/"
+        task = "/v1/staff/delivery/tasks/"+order+"/"
+        self.version = 1
+
+        def write(portal,path,**fields):
+            result = portal.request(path,{"expectedVersion":self.version,**fields})
+            self.version = result["version"]
+
+        write(self.shop,shop+"accept",prepMinutes=7)
+        write(self.shop,shop+"ready",packedAndChecked=True,items=self.items)
+        write(self.manager,manager+"assign",riderId=self.alt.actor)
+        write(self.manager,manager+"assign",riderId=self.rider.actor)
+        self.alt.request("/v1/workforce/tasks/"+order,status=404)
+        write(self.shop,shop+"collection",handedOver=True,riderId=self.rider.actor,items=self.items)
+        write(self.rider,task+"shop-pickup",items=self.items,received=True)
+        proof = call("/v1/orders/"+order+"/delivery-code")
+        ref = str(uuid4())
+        write(self.rider,task+"collect",amountPaise=12000,collectionRef=ref)
+        write(self.rider,task+"deliver",proofId=proof["proofId"],code=proof["code"])
+        write(self.manager,manager+"handover",actualPaise=12000,collectionRef=ref,handoverRef=str(uuid4()))
+        self.assertEqual(call("/v1/orders/"+order)["state"],"delivered")
+        self.close()
+        self.owner("intake resume 1 close_checked")
+        self.owner("intake pause 0 shift_check")
+        self.intake(False,2)
+        call("/v1/orders",self.quote(),201)
+
+    def close(self):
+        report = self.manager.request("/v1/staff/delivery/daily-cod")["totals"]
+        with self.db("ode_operator") as db:
+            facts = db.execute("""SELECT (SELECT sum(amount_paise) FROM cod_collection),
+                (SELECT sum(actual_paise) FROM cash_ack),
+                (SELECT count(*) FROM delivery_task WHERE phase='delivered' AND holder_id IS NULL)""").fetchone()
+            self.assertEqual(facts,(12000,12000,1))
+            self.assertEqual((report["collectedPaise"],report["acknowledgedPaise"],report["closingPaise"]),
+                             (facts[0],facts[1],0))
+            units = {str(k):v for k,v in db.execute("SELECT offer_id,units FROM partner_free_stock")}
+            self.assertEqual([units[i] for i in self.offers],[8,9])
+        with self.db("ode_provision") as db:
+            self.assertEqual(db.execute("""SELECT version,paused,reason,is_owner,happened_at IS NOT NULL
+                FROM ode_setup.intake_event e JOIN workforce_account a ON a.principal_id=e.actor_id
+                ORDER BY version""").fetchall()[0], (1,True,"shift_check",True,True))
+
     def test_shift(self):
         shift = self.shift = Shift(uuid4(), secrets.token_hex(32))
         shift.create(uuid4())
@@ -123,17 +241,24 @@ class Rehearsal(unittest.TestCase):
                 self.other = Portal(shift)
                 self.other.trust(cert)
                 delayed = self.challenge(self.other, workers, "01")
+                self.begin(cert)
         with shift.running(), shift.listeners() as (workers, cert):
             self.buyer.trust(cert)
             self.other.trust(cert)
             self.other.request("/v1/auth/customer/verify", delayed)
+            self.assertEqual(self.other.request("/v1/orders")["orders"],[])
             self.other.request("/v1/auth/logout", {})
             self.other.request("/v1/orders", status=401)
             self.buyer.request("/v1/orders")
             self.assertEqual(self.buyer.request("/demo/site")["siteId"], str(shift.site))
             with self.db() as db:
                 self.assertEqual(db.execute("SELECT count(*),sum(units) FROM partner_free_stock").fetchone(), (2,20))
-        print("PASS persistent site, distinct grants, TLS origins, stock and restart", flush=True)
+            self.finish(cert)
+        with shift.running(), shift.listeners() as (_, cert):
+            self.manager.trust(cert)
+            self.intake(False,2)
+            self.close()
+        print("PASS TLS MFA: one 12000 checkout and slot, pause/restart/replay, reassignment, COD 12000/12000, resume, restart")
 
 
 if __name__=="__main__":
