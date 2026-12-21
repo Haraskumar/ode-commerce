@@ -83,7 +83,8 @@ def api(*methods, private=True, query=False, failure="request_failed", staff=Fal
                     # Keep the identity and live session locks through authorization,
                     # replay lookup and the entire operator transaction.
                     with transaction.atomic(), connection.cursor() as cur:
-                        account, _ = workforce.resolve(cur,request.workforce_token)
+                        passive = request.method == "GET" and request.headers.get("X-ODE-Refresh") == "passive"
+                        account, _ = workforce.resolve(cur, request.workforce_token, passive=passive)
                         status, body = view(request,account["principal_id"],clock,**path_params)
                 elif private and session_request:
                     with transaction.atomic():
@@ -155,8 +156,14 @@ def command_key(request):
     return key
 
 
-@api("POST", failure="checkout_failed")
+@never_cache
+@api("GET", "POST", query=True, failure="checkout_failed")
 def checkout(request, actor, clock):
+    if request.method == "GET":
+        local_channel(request)
+        params = query_fields(request, {"after", "limit"})
+        after = identifier(params["after"]) if "after" in params else None
+        return 200, shopping.order_history(actor, page_size(params), after)
     key = command_key(request)
     data = body(request, "quoteId", "cartVersion", "method")
     if data["method"] != "cod":
@@ -414,6 +421,15 @@ def delivery_write(request, actor, clock, order_id, role, operation):
 
 
 @never_cache
+@api("POST", staff=True)
+def see_assignment(request, actor, clock, order_id):
+    data = body(request, "expectedVersion", "assignmentVersion")
+    return 200, delivery.see_assignment(actor, identifier(order_id), command_key(request),
+                                        positive_int(data["expectedVersion"]),
+                                        positive_int(data["assignmentVersion"]), clock)
+
+
+@never_cache
 @api("GET","POST")
 def customer_delivery_code(request, actor, clock, order_id):
     # The code is customer-visible only through a verified local session (including browser cookie).
@@ -551,6 +567,7 @@ operator_patterns = [
     path("v1/vendor/offers/<str:offer_id>/availability", vendor_availability),
     path("v1/staff/delivery/orders",delivery_read,{"role":"manager"}),
     path("v1/staff/delivery/tasks",delivery_read,{"role":"rider"}),
+    path("v1/staff/delivery/tasks/<str:order_id>/seen", see_assignment),
     path("v1/staff/delivery/history",delivery_read,{"role":"rider","history":True}),
     *[path("v1/staff/delivery/"+group+"/cash",delivery_read,{"role":role,"cash":True})
       for group,role in (("orders","manager"),("tasks","rider"))],

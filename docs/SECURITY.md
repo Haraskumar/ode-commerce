@@ -29,6 +29,12 @@ Use the [private Windows runbook](LOCAL_OWNER.md) on a dedicated synthetic clust
 - Requests lock principal, account and session through the operator transaction. Existing seller, site, assignment and field checks run before returning any replay. Grant changes, suspension, principal enablement changes and credential changes revoke affected sessions. The web role cannot create accounts, change grant or owner status, or alter audit history. The DB runtime and restricted console process are trusted service components, not direct user logins. The console has a separate provisioning capability. Secret inputs are never command-line parameters; production-grade redaction, isolation, audit retention and monitoring still require review.
 - The restore drill excludes workforce sessions and quarantines restored accounts/invitations as well as grants. It does not establish recovery authority. Before real use verify device enrolment and lifecycle, independent identity checks, secure invitation delivery, key escrow/rotation, device loss, lockout handling, abuse thresholds and audited recovery. Do not expose the local WSGI server.
 
+### Local session recovery and unattended screens
+
+Order history requires the same live verified session and server owner check as private tracking. Never use a phone, order reference, cursor, checkout scope or client key as identity evidence. An unresolved same-tab checkout marker can survive sign-out; it contains no order data beyond the quote reference, cart version, key and scope. Recheck the account before offering recovery. Do not cache history, destinations or proof in browser storage.
+
+Workforce passive refreshes check the same session without moving its idle timestamp. Hidden/offline queue views clear their details and revalidate on return. Access withdrawal is enforced at the server; a disconnected device cannot be remotely wiped. Assignment receipts are restricted to the current rider's assignment generation and the scoped manager projection. They are not goods, payment or delivery evidence.
+
 ## Address encryption and recovery
 
 New precise destinations use [PyCryptodomex AES-GCM](https://www.pycryptodome.org/) (BSD/public-domain components, no service fee). The hash-pinned Windows wheel is in the harness lockfile. This maintained library avoids both a home-grown cipher and the former Windows-only dependency for new ciphertext. Approve/pin the corresponding release artifacts for any actual deployment platform.

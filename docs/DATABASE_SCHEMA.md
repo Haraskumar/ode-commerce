@@ -1,5 +1,11 @@
 # Pilot database design: from checkout to cash handover
 
+## Readiness 02: assignment receipt (0028)
+
+[0028](../m1/migrations/0028_assignment_seen.sql) adds an initially empty, insert-only (runtime) `assignment_seen` table. The order and assignment event version form the primary key and reference `delivery_event`; rider plus command key is unique. Record the rider, time and expected fulfilment version. The service locks the scoped purchase against reassignment and pickup; a trigger also checks the live rider grant, assignment, phase and versions. Read only the current generation. No inference from historical actions, backfill, checkout rewrite or custody/version change. The separate customer runtime has no table access on the paired listeners.
+
+Apply forward with the existing migration and role-grant setup before new workforce code. Retry a rolled-back migration on the disposable runner. For code rollback retain the table and restrict its grants; old clients do not require a receipt. Do not delete receipts or reverse financial history. Use fresh disposable clusters for rehearsal, not a live or persistent owner database.
+
 ## N1B: immutable SKU codes, CSV import audit and stock reconciliation (`0025`–`0027`)
 
 [0025](../m1/migrations/0025_catalogue_import.sql) adds a nullable, case-insensitively unique, trigger-protected immutable `sku.code` (`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`), extends `ode_setup.event.action` with `'import'`, and adds `ode_setup.init_stock` and `ode_setup.stock_summary`. Forward migration [0026](../m1/migrations/0026_stock_receipts_and_guards.sql) adds append-only `ode_setup.stock_receipt` (unique on `(site_id, lower(ref))`), replaces the unguarded 4-arg functions with receipt-bound `adjust_stock(actor, site, offer, delta, ref)` and snapshot-guarded `set_free_stock(actor, site, offer, free_units, expected_ceiling, expected_committed, ref)`, revokes default `PUBLIC EXECUTE` on `ode_setup.protect_sku_code()`, and revokes unused `UPDATE(code)` on `public.sku` from `ode_provision`. Forward migration [0027](../m1/migrations/0027_variant_snapshot.sql) updates `m1_checkout_items(uuid)` so non-blank `sku.variant` is frozen into quote/order line descriptions (`Label (Variant)`) without rewriting historical records.

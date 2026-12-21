@@ -16,6 +16,14 @@
 
 Day one can cover scope/input decisions, access requests by the owner and local workflow/recovery rehearsals. Day two can cover sandbox integration and a staffed device rehearsal **if** accounts, verified sender, host and staff are available. Do not schedule a real order on that assumption; provider approval, legal/commercial clearance, operational recovery and independent verification have no evidenced two-day completion time.
 
+## Staffed queue watch
+
+Keep the duty manager at **Board** and **Follow-up** during the synthetic shift, with a named handoff if coverage changes. Check both at opening, after reconnect, at handoffs and against the server reply and delivery estimates. Confirm the vendor has opened **Shop orders** and the rider **My deliveries**. Refresh explicitly during editing or after a missed update. Shops accept/decline their own requests; the rider can acknowledge seeing a new assignment. An acknowledgement is neither shop release nor physical receipt. If it is missing, contact the assigned rider through the approved staff channel and check who has the parcel; never infer refusal, pickup or permission to reassign. Use the existing cases below, not a second queue or an invented timer.
+
+When a customer misses confirmation, ask them to recover the original submission in its tab, or verify and check **My orders**. Do not place a test order or disclose history based on a phone number or reference. Reconcile ambiguous results with authorized staff before another purchase. After an uncertain staff command check current status or retry the same key, not the physical step.
+
+Foreground checks are best effort only. A hidden, locked, offline or closed phone may receive **nothing**. No SMS, push, WhatsApp, live call or background service was configured. D05 still needs an owner decision on provider/channel, privacy and consent, sender/templates, costs, retries and delivery evidence, plus testing on actual devices. D03b still owns real operating limits. Staff coverage cannot be replaced by a timer.
+
 ## Duty manager: disputed pickup or failed delivery
 
 Open **Follow-up** for your granted site/zone. It combines [partner exceptions and direct custody cases](API_SPEC.md#manager-follow-up-direct-cod). Refresh after a handoff or on reconnect; use the current version, not a screenshot. Elapsed minutes are measured at refresh. No automatic notifications or escalation SLA.

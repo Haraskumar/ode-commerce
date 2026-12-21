@@ -5,6 +5,7 @@ from copy import deepcopy
 import base64
 import hashlib
 import json
+import secrets
 import unittest
 
 from django.conf import settings
@@ -160,6 +161,57 @@ class WebTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT held FROM lot WHERE id=%s",(fixture.lot,)).fetchone()[0],1)
             self.assertEqual(db.execute("SELECT count(*) FROM purchase WHERE slot_id=%s",(fixture.slot,)).fetchone()[0],1)
 
+    def test_web_order_history_is_private_stable_and_bounded(self):
+        # The whole suite shares one database and the browser requires 127.0.0.1.
+        # Isolate these three logins' keyed source bucket without changing any limits.
+        self.enterContext(override_settings(LOCAL_LOGIN_KEY=secrets.token_hex(32)))
+        path = "/v1/orders"
+        a, b, clean = self.a, Browser(), Browser()
+        self.assertEqual(a.get(path + "?phone=ignored").status_code, 401)
+        self.assertEqual(a.login("+12025550166").status_code, 200)
+        self.assertEqual(b.login("+12025550167").status_code, 200)
+        self.assertEqual(a.get(path).json(), {"orders": [], "next": None})
+        fixture = Basket(stock=3, prepare_cart=False)
+        def purchase(client):
+            command = self.prepare_checkout(client, fixture)
+            result = client.send("POST", path, command, HTTP_IDEMPOTENCY_KEY=str(uuid4()))
+            self.assertEqual(result.status_code, 201)
+            return result.json()["orderId"]
+
+        ids = sorted([purchase(a), purchase(a)], reverse=True)  # tied ETAs
+        foreign = purchase(b)
+        self.assertEqual(clean.get(path + "?after=" + ids[0]).status_code, 401)
+        self.assertEqual(clean.login("+12025550166").status_code, 200)
+        for query in ("limit=0", "limit=51", "limit=x", "after=", "after=bad", "limit=1&limit=2",
+                      "phone=x", "orderId=" + foreign, "customerId=" + foreign):
+            self.assertEqual(clean.get(path + "?" + query).status_code, 400)
+        self.assertEqual(clean.get(path + "?after=" + foreign).status_code, 404)
+        self.assertEqual(clean.get(path + "/" + foreign).status_code, 404)
+        self.assertEqual(clean.get(path + "/" + foreign + "/destination").status_code, 404)
+        self.assertEqual([o["orderId"] for o in b.get(path).json()["orders"]], [foreign])
+        first = clean.get(path + "?limit=1")
+        self.assertEqual(first["Cache-Control"], "no-store")
+        row, = first.json()["orders"]
+        self.assertEqual(set(row), {"orderId", "state", "seller", "originalTotalPaise", "originalDeliveryEstimate"})
+        self.assertEqual((row["orderId"], first.json()["next"]), (ids[0], ids[0]))
+        self.assertEqual(clean.send("POST", path + "/" + ids[0] + "/cancel", {"expectedVersion": 1},
+                                    HTTP_IDEMPOTENCY_KEY="history-cancel").status_code, 200)
+        with fixture_db() as db:
+            db.execute("UPDATE offer SET unit_paise=10500 WHERE id=%s", (fixture.offer,))
+            db.execute("UPDATE seller SET label='Changed' WHERE id=%s", (fixture.seller,))
+        self.assertEqual(clean.get(path + "?limit=1").json()["orders"], [row | {"state": "cancelled"}])
+        self.assertEqual((row["seller"], row["originalTotalPaise"]), ("Fixture ODE", 13000))
+        last = clean.get(path + "?limit=1&after=" + ids[0]).json()
+        self.assertIsNone(last["next"])
+        self.assertEqual([o["orderId"] for o in last["orders"]], ids[1:])
+        self.assertEqual(clean.get(path + "/" + ids[0]).json()["payablePaise"], 0)
+        retained = self.same_session_client()
+        self.assertEqual(a.send("POST", "/v1/auth/logout", {}).status_code, 200)
+        self.assertEqual(retained.get(path).status_code, 401)
+        self.assertEqual(clean.get(path).status_code, 200)
+        clean.now += timedelta(seconds=settings.LOGIN_SESSION_SECONDS)
+        self.assertEqual(clean.get(path).status_code, 401)
+
     def test_web_disabled_and_fixture_isolation(self):
         a = self.a
         payload = {"phone":DEMO_PHONE,"purpose":LOGIN}
@@ -183,6 +235,7 @@ class WebTests(unittest.TestCase):
                 JOIN login_subject l ON l.customer_id=c.id WHERE l.phone_lookup=%s)""",
                        (keyed("customer-phone","+12025550155"),))
         self.assertEqual(a.get("/v1/carts").status_code,401)
+        self.assertEqual(a.get("/v1/orders").status_code,401)
 
     def test_customer_styles_are_pinned_and_assets_are_scoped(self):
         response = self.a.get("/")
@@ -266,6 +319,7 @@ class WebTests(unittest.TestCase):
                           JOIN login_subject l ON l.customer_id=c.id WHERE l.phone_lookup=%s)""",
                        (keyed("customer-phone", phone),))
         self.assertEqual(self.submit(tab, command).status_code, 401)
+        self.assertEqual(tab.get("/v1/orders").status_code, 401)
         self.assert_effects(fixture, 1)
 
     def test_browser_review_logout_checkout_race(self):
@@ -295,4 +349,5 @@ class WebTests(unittest.TestCase):
             db.execute("UPDATE login_subject SET recovery_hold=true WHERE phone_lookup=%s",
                        (keyed("customer-phone", phones[winner]),))
         self.assertEqual(self.submit(clients[winner], commands[winner]).status_code, 401)
+        self.assertEqual(clients[winner].get("/v1/orders").status_code, 401)
         self.assert_effects(fixture, 1)

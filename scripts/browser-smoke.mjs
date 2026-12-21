@@ -263,6 +263,84 @@ try {
             sessionStorage.getItem(pendingKey)]) && page==="${recovering?"pending":"review"}"`))
             throw Error("Origin denial lost checkout state");
     }
+    async function cleanProfile() {
+        const {browserContextId}=await send("Target.createBrowserContext");
+        const target=await send("Target.createTarget",{url:"about:blank",browserContextId});
+        const clean=await send("Target.attachToTarget",{targetId:target.targetId,flatten:true});
+        const read=async expression=>{
+            const r=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},clean.sessionId);
+            if (r.exceptionDetails) throw Error("Clean profile action failed");
+            return r.result.value;
+        };
+        const ready=step=>waitFor(()=>read(`document.querySelector("#status")?.dataset.step==="${step}" && !main.inert`),step);
+        await send("Page.navigate",{url:origin},clean.sessionId);
+        await ready("ready");
+        if (!await read('!sessionStorage.length && !$("reference").value && $("orders").hidden'))
+            throw Error("Unexpected private state before sign in");
+        await read('$("send").click()');
+        await ready("sent");
+        await read('$("code").value=$("mailbox").textContent; $("verify").click()');
+        await ready("verified");
+        await read(`(() => {
+            const transport=window.fetch;
+            window.creates=0;
+            window.fetch=(path,options)=>{
+                if (path==="/v1/orders" && options?.method==="POST") creates++;
+                return transport(path,options);
+            };
+            document.querySelector("[data-page=orders]").click();
+        })()`);
+        await waitFor(()=>read('page==="orders" && !main.inert'),"clean Orders");
+        if (!await read(`$("history-list").querySelectorAll("[data-order]").length===2 &&
+            !$("reference").value && !$("order-stop").textContent && !sessionStorage.length`))
+            throw Error("Clean profile cannot rediscover both orders");
+        await read(`(() => {
+            const transport=window.fetch;
+            window.fetch=async (...args)=>{window.fetch=transport; throw Error("Offline");};
+            $("history-refresh").click();
+        })()`);
+        await ready("error");
+        if (await read('$("history-list").childElementCount')) throw Error("Stale orders after failed refresh");
+        await read('$("history-refresh").click()');
+        await ready("history");
+        for (const language of ["gu","hi","en"]) {
+            await read(`$("language").value="${language}"; $("language").onchange()`);
+            await ready("history");
+            if (!await read('document.querySelector("#history-list").textContent.includes(t("originalTotal"))'))
+                throw Error("Order history translation missing");
+        }
+        // Select by the original shop snapshot, without passing any reference from the first tab.
+        await read(`[...$("history-list").children].find(n=>n.textContent.includes("Fixture shop"))
+            .querySelector("button").click()`);
+        await ready("tracked");
+        const found=await read("tracked.orderId");
+        if (!await read(`tracked.payablePaise===9500 && !$("cancel-order").hidden && $("retry").disabled &&
+                $("delivery-code").textContent==="" && !creates`)) throw Error("Recovery changed the order");
+        await read('$("order-address").click()');
+        await waitFor(()=>read('!main.inert && $("order-stop").textContent.includes("Fictional lane A")'),"order address");
+        await read('$("history-back").click()');
+        await ready("history");
+        if (!await read('!$("order-stop").textContent && !sessionStorage.length && !creates'))
+            throw Error("Private stop retained or duplicate checkout attempted");
+        if (!await read(`(async()=>{
+            $("reference").value="partial";
+            $("reference").oninput();
+            Object.defineProperty(document,"hidden",{value:true,configurable:true});
+            document.dispatchEvent(new Event("visibilitychange"));
+            if ($("history-list").childElementCount || $("reference").value) return false;
+            await api("/v1/auth/logout",{});
+            Object.defineProperty(document,"hidden",{value:false,configurable:true});
+            document.dispatchEvent(new Event("visibilitychange"));
+            return true;
+        })()`)) throw Error("Hidden history with a reference draft");
+        await ready("ready");
+        if (!await read(`(async()=>!$("history-list").childElementCount &&
+            (await fetch("/v1/orders")).status===401 && (await fetch("/v1/orders/${found}")).status===401)()`))
+            throw Error("Order history accessible after logout");
+        await send("Target.disposeBrowserContext",{browserContextId});
+        return found;
+    }
+    let rediscovered;
     await step("ready");
     await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
     for (const [button,expected] of [["send","sent"],["verify","verified"],["browse","browsed"],["quote","quoted"],
@@ -370,6 +448,56 @@ try {
                 && document.querySelector("#submit").disabled && !document.querySelector("#recover").disabled
                 && document.querySelector("#recover").textContent==="Recover submitted order"`))
                 throw Error("Unresolved checkout allowed shopping or lost recovery");
+            if (!worker) {
+                rediscovered=await cleanProfile();
+                const pending=await evaluate("sessionStorage.getItem(pendingKey)");
+                await evaluate(`(() => {
+                    const transport=window.fetch;
+                    window.checkWrites=0;
+                    window.fetch=async (path,options)=>{
+                        if (options?.method==="POST") {
+                            checkWrites++;
+                            return Response.json({error:"key_conflict"},{status:409});
+                        }
+                        return transport(path,options);
+                    };
+                    window.restoreTransport=()=>window.fetch=transport;
+                })()`);
+                await click("#recover");
+                await waitFor(()=>evaluate('!main.inert && $("status").dataset.step==="error"'),"definitive conflict");
+                if (!await evaluate('$("status").textContent===t("recoverDenied")')) throw Error("Conflict shown as network loss");
+                await click("#check-orders");
+                await step("history");
+                await click("#history-list [data-order]");
+                await step("tracked");
+                if (!await evaluate('checkWrites===1 && $("cancel-order").hidden && $("retry").hidden && $("navigation").hidden'))
+                    throw Error("Pending history did not remain read-only");
+                await click("#back-pending");
+                await evaluate("restoreTransport(); true");
+                if (await evaluate("sessionStorage.getItem(pendingKey)")!==pending) throw Error("Lost unresolved intent");
+                await evaluate(`(() => {
+                    const transport=window.fetch;
+                    window.fetch=async ()=>{
+                        window.fetch=transport;
+                        return Response.json({},{status:200});
+                    };
+                })()`);
+                await click("#recover");
+                await waitFor(()=>evaluate('!main.inert && page==="pending" && $("status").dataset.step==="error"'),
+                    "malformed response keeps recovery open");
+                await click("#logout");
+                await step("ready");
+                if (!pending || await evaluate("sessionStorage.getItem(pendingKey)")!==pending)
+                    throw Error("Unconfirmed intent lost on logout");
+                await click("#send");
+                await step("sent");
+                await evaluate('$("code").value=$("mailbox").textContent; true');
+                await click("#verify");
+                await step("recover");
+                if (await evaluate("sessionStorage.getItem(pendingKey)")!==pending)
+                    throw Error("Unconfirmed intent lost on reauthentication");
+                console.log("PASS malformed recovery reply, sign-out and matching reauthentication preserve exact intent");
+            }
             await rejectedCheckout(true);
             await click("#reload-pending");
             await waitFor(()=>evaluate("document.querySelector('#status')?.dataset.step==='recover'"),"recover after denial");
@@ -397,7 +525,15 @@ try {
             await evaluate("sessionStorage.setItem('ode.pendingCheckout',JSON.stringify({checkoutScope:'previous-customer',key:'fixture-old'}))");
             await send("Page.reload",{},sessionId);
             await waitFor(()=>evaluate("document.querySelector('#status')?.dataset.step==='verified' && !sessionStorage.getItem('ode.pendingCheckout')"),"foreign recovery discarded");
-            if (source==="godown") await searchSmoke();
+            if (source==="godown") {
+                await searchSmoke();
+                await click('[data-page="orders"]');
+                await step("history");
+                if (!await evaluate('$("history-list").textContent.includes(t("noOrders")) && $("history-more").hidden'))
+                    throw Error("Missing empty order history");
+                await click('[data-page="shop"]');
+                await step("browsed");
+            }
             if (source==="godown") await evaluate("document.querySelector('#remember').checked=true");
             for (const token of [null, "x".repeat(64)]) {
                 const denied = await evaluate(`(async () => {
@@ -422,6 +558,10 @@ try {
                 !document.querySelector("#retry").disabled && !document.querySelector("#navigation").hidden &&
                 document.querySelector("#submit").disabled && document.querySelector("#review").hidden`))
                 throw Error("Confirmed checkout retained stale submit or disabled shopping");
+            if (rediscovered) {
+                if (await evaluate("tracked.orderId")!==rediscovered) throw Error("Two different recovered orders");
+                console.log("PASS clean profile: history after interruption, read retry, snapshot, same order, zero new submits, logout 401");
+            }
             if (source === "partner") console.log("PASS recovered committed partner order after lost reply and reload");
         }
         if (await evaluate("document.cookie.includes('ode_customer')")) throw Error("Session readable by page script");

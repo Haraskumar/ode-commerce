@@ -137,7 +137,7 @@ def issue(cur, principal: UUID, previous: str, pending=None) -> str:
 
 
 @sensitive_variables()
-def resolve(cur, token: str, *, enrolling=False):
+def resolve(cur, token: str, *, enrolling=False, passive=False):
     key = digest(token)
     parent = first(cur,"SELECT principal_id FROM workforce_session WHERE digest=%s AND revoked_at IS NULL",(key,))
     account = lock_account(cur,parent["principal_id"]) if parent else None
@@ -149,7 +149,9 @@ def resolve(cur, token: str, *, enrolling=False):
     if (not session or now>=session["expires_at"] or now<session["seen_at"]
             or now-session["seen_at"]>=timedelta(seconds=settings.WORKFORCE_IDLE)):
         raise rejected()
-    cur.execute("UPDATE workforce_session SET seen_at=%s WHERE digest=%s",(now,key))
+    # Foreground queue refreshes must not keep an unattended console signed in.
+    if not passive:
+        cur.execute("UPDATE workforce_session SET seen_at=%s WHERE digest=%s",(now,key))
     return account,session
 
 

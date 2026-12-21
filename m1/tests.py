@@ -419,7 +419,9 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(b.post(key=key).status_code, 400)
         for fields in ({"method": "upi"}, {"cartVersion": True}, {"cartVersion": 2.5}, {"quoteId": 1}):
             self.assertEqual(b.post(**fields).status_code, 400)
-        self.assertEqual(Client().get("/v1/orders", **actor).status_code, 405)
+        # Listing requires a verified customer channel, not the legacy checkout fixture.
+        self.assertEqual(Client().get("/v1/orders", **actor).status_code, 401)
+        self.assertEqual(Client().put("/v1/orders", **actor).status_code, 405)
         self.assertEqual(Client().post("/v1/orders", "{}", content_type="text/plain",
                                        HTTP_IDEMPOTENCY_KEY="valid", **actor).status_code, 400)
         update("UPDATE quote SET locality='other' WHERE id=%s", b.quote)

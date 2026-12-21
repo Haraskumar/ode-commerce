@@ -243,6 +243,28 @@ def cart_view(cur, cart, now):
 
 
 @transaction.atomic
+def order_history(actor, limit: int, after: str | None) -> dict:
+    """Use immutable quote ETA + order ID, not mutable fulfilment state or a guessed creation date."""
+    with connection.cursor() as cur:
+        owner = customer(cur, actor)["id"]
+        cursor = None
+        if after:
+            cursor = first(cur, """SELECT q.eta FROM purchase p JOIN quote q ON q.id=p.quote_id
+                                   WHERE p.customer_id=%s AND p.id=%s""", (owner, after))
+            if not cursor:
+                raise Denied(404, "not_found")
+        page = rows(cur, """
+            SELECT p.id AS "orderId", p.state, q.eta AS "originalDeliveryEstimate",
+                   t.expected_paise AS "originalTotalPaise", g.issuer_label AS seller
+            FROM purchase p JOIN quote q ON q.id=p.quote_id
+            JOIN tender t ON t.order_id=p.id JOIN seller_group g ON g.order_id=p.id
+            WHERE p.customer_id=%s AND (%s::uuid IS NULL OR (q.eta,p.id)<(%s,%s::uuid))
+            ORDER BY q.eta DESC,p.id DESC LIMIT %s
+        """, (owner, after, cursor["eta"] if cursor else None, after, limit + 1))
+        return {"orders": page[:limit], "next": page[limit-1]["orderId"] if len(page) > limit else None}
+
+
+@transaction.atomic
 def list_carts(actor, limit, after):
     with connection.cursor() as cur:
         owner = customer(cur, actor)

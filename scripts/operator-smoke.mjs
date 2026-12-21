@@ -175,7 +175,14 @@ try {
         }
         await visible(url===workforce?'[data-action="activate"]':'#send:not(:disabled)');
         await ready();
-        return {evaluate,click,fill,act,visible,ready,focus,layout,shot,matrix,locale,resize,keyboard};
+        const reload=async css=>{
+            await evaluate("window.beforeReload=true");
+            await send("Page.reload",{},sessionId);
+            await waitFor(()=>evaluate('!window.beforeReload && !!document.querySelector("nav")'),"portal reload");
+            await visible(css);
+            await ready();
+        };
+        return {evaluate,click,fill,act,visible,ready,focus,layout,shot,matrix,locale,resize,keyboard,reload};
     }
     const operators = {};
     for (const login of Object.keys(users)) {
@@ -280,6 +287,16 @@ try {
                 view.querySelector(".daily-summary").textContent.includes("Asia/Kolkata");
         })()`)) throw Error("Daily cash summary or trace mismatch");
     }
+    async function reconnect(portal,selector) {
+        await portal.evaluate('window.dispatchEvent(new Event("offline"))');
+        if (await portal.evaluate('!!view.querySelector("[data-order],.private")'))
+            throw Error("Stale work remained after disconnect");
+        await portal.evaluate('window.dispatchEvent(new Event("online"))');
+        await portal.visible(selector);
+        await portal.ready();
+        if (!await portal.evaluate('view.textContent.includes(t("checkedAt")) && view.textContent.includes(t("attention"))'))
+            throw Error("Missing queue freshness and work count");
+    }
     async function checklist(page,card,action,count) {
         const inputs=card+' input[type=checkbox]';
         if (!await page.evaluate("document.querySelectorAll("+literal(inputs)+").length==="+count))
@@ -368,6 +385,7 @@ try {
             })()`);
             await customer("submit","error");
             await buyer.shot("customer-recovery");
+            await buyer.evaluate("window.lostIntent={key,quote}; true");
             await customer("recover","ordered");
             extraOrder=await buyer.evaluate("document.querySelector('#reference').value");
             const extraCard='[data-order="'+extraOrder+'"]';
@@ -488,6 +506,26 @@ try {
         await manager.layout();
         await shop.focus();
         await shop.act("requests");
+        if (!index) {
+            await shop.reload(card+' [data-action="accept"]');
+            await reconnect(shop,card+' [data-action="accept"]');
+            if (!await shop.evaluate('view.textContent.includes(t("replyBy")) && !view.querySelector(".private")'))
+                throw Error("Missing vendor deadline or leaked stop");
+            if (!await shop.evaluate(`(async()=>{
+                const list=el("section");
+                if (attentionCount(list)!==0) return false;
+                const original=pages;
+                try {
+                    const [order]=await pages(vendor+"requests","requests");
+                    pages=async()=>[{...order,partnerState:"late"},order];
+                    await vendorOrders(list);
+                    const late=list.querySelector("article[data-attention]");
+                    return !!late && !late.querySelector("[data-action]") && attentionCount(list)===2 &&
+                        list.querySelectorAll("[data-action]").length>=2;
+                } finally {pages=original;}
+            })()`)) throw Error("Mixed overdue/actionable count or empty queue incorrect");
+            console.error("PASS vendor pending decision rediscovered on reload and reconnect");
+        }
         if (multi) await shop.matrix("vendor-incoming");
         await shop.fill(card+" [name=minutes]","7");
         await shop.act("accept",true,card);
@@ -508,6 +546,44 @@ try {
         await manager.evaluate(`(()=>{const select=document.querySelector("[name=rider]");
             select.selectedIndex=1;select.dispatchEvent(new Event("change"));})()`);
         await manager.act("assign",true,card);
+        if (!index) {
+            await rider.focus();
+            await rider.reload(card+' [data-action="markSeen"]');
+            await reconnect(rider,card+' [data-action="markSeen"]');
+            if (await rider.evaluate('!!view.querySelector(".private,[data-action=pickup]")'))
+                throw Error("Pickup offered before shop handover");
+            await rider.evaluate(`(() => {
+                const transport=window.fetch;
+                window.fetch=async (...args)=>{
+                    const r=await transport(...args);
+                    if (args[0].endsWith("/seen") && r.ok) {
+                        window.fetch=transport;
+                        throw Error("Lost seen reply");
+                    }
+                    return r;
+                };
+            })()`);
+            await rider.click(card+' [data-action="markSeen"]');
+            await rider.click('dialog[open] #confirm');
+            await rider.visible('[data-action="retry"]');
+            await rider.evaluate('window.dispatchEvent(new Event("offline"))');
+            if (await rider.evaluate('!!view.querySelector(".note,[data-action=retry]")')) throw Error("Retry details retained");
+            await rider.evaluate('window.dispatchEvent(new Event("online"))');
+            await rider.visible('[data-action="retry"]');
+            if (!await rider.evaluate('view.querySelector(".note").textContent.includes(t("seenHelp")) && view.textContent.includes("#")'))
+                throw Error("Missing revalidated retry context");
+            await rider.click('[data-action="retry"]');
+            await rider.ready();
+            await rider.reload(card);
+            if (!await rider.evaluate('view.textContent.includes(t("seenByRider")) && !view.querySelector("[data-action=pickup],[data-action=markSeen]")'))
+                throw Error("Assignment acknowledgement did not persist or changed custody");
+            await manager.focus();
+            await manager.act("board");
+            await manager.click(choose);
+            if (!await manager.evaluate('view.textContent.includes(t("seenByRider"))'))
+                throw Error("Manager missing rider acknowledgement");
+            console.error("PASS rider rediscovery, lost seen reply, exact retry, manager visibility without pickup");
+        }
         if (multi) {
             await buyer.focus();
             await customer("refresh","tracked");
@@ -522,6 +598,15 @@ try {
             await buyer.ready();
             if (!await buyer.evaluate("tracked.state==='cancelled' && $('retry').hidden && $('retry').disabled")) throw Error("Cancellation failed");
             await buyer.shot("customer-cancelled");
+            if (!await buyer.evaluate(`(async()=>{
+                const original={quote,key,orderedId};
+                ({quote,key}=window.lostIntent);
+                show("pending");
+                await run(submit);
+                const recovered=tracked.state==="cancelled" && $("status").dataset.step==="tracked";
+                ({quote,key,orderedId}=original);
+                return recovered;
+            })()`)) throw Error("Cancelled recovery showed false new order");
             await buyer.click("#lookup");
             await buyer.fill("#reference",order);
             await customer("find","tracked");
@@ -534,11 +619,28 @@ try {
         await rider.focus();
         await rider.act("tasks");
         if (await rider.evaluate("!!document.querySelector('.private')")) throw Error("Destination exposed before pickup");
+        if (!index) await reconnect(rider,card+' [data-action="pickup"]');
         if (multi) await rider.matrix("rider-pickup");
         await checklist(rider,card,"pickup",multi?2:1);
         await rider.layout();
         if (!await rider.evaluate("document.querySelector('.private').textContent.includes("+literal("Fixture lane "+index)+")"))
             throw Error("Wrong assigned destination");
+        if (!index) {
+            await reconnect(rider,card+" .private");
+            // Revoke the actual session behind a still-rendered stop, then force the foreground check.
+            await rider.evaluate('request(auth+"logout",{})');
+            await rider.evaluate('document.activeElement.blur(); refreshQueue($("list"),epoch)');
+            await rider.visible('[data-action="login"]');
+            if (!await rider.evaluate('!view.querySelector("[data-order],.private") && !session && !sessionStorage.length && !localStorage.length'))
+                throw Error("Revoked browser retained rider work");
+            await rider.fill("[name=loginName]","rider");
+            await rider.fill("[name=password]",users.rider.password);
+            transmit({login:"rider",reauth:true});
+            await rider.fill("[name=code]",await receive());
+            await rider.act("login");
+            await rider.visible(card+" .private");
+            console.error("PASS revoked rider revalidation removed active private stop; fresh MFA restored authorized task");
+        }
         if (multi) {
             await rider.matrix("rider-collection");
             await rider.click("summary");

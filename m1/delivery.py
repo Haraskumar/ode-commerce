@@ -131,6 +131,39 @@ def detail(actor, role, order_id):
         return result
 
 
+def assignment_status(cur, order_id, actor):
+    return first(cur, """SELECT a.version AS "assignmentVersion", s.seen_at AS "seenAt",
+                         h.order_id IS NOT NULL AS "shopReleased"
+                         FROM m4_current_assignment a
+                         LEFT JOIN assignment_seen s ON s.order_id=a.order_id AND s.assignment_version=a.version
+                         LEFT JOIN shop_release h ON h.order_id=a.order_id AND h.assignment_version=a.version
+                         WHERE a.order_id=%s AND a.assigned_rider=%s""", (order_id, actor))
+
+
+@transaction.atomic
+def see_assignment(actor, order_id, key, version, assignment, clock):
+    """Lock like pickup/reassignment, without invalidating a shop's handover version."""
+    with connection.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"{actor}:seen:{key}",))
+        order = scoped(cur, actor, "rider", order_id, write=True)
+        current = assignment_status(cur, order_id, actor)
+        if order["phase"] != "assigned" or not current or current["assignmentVersion"] != assignment:
+            raise Denied(409, "assignment_changed")
+        prior = first(cur, """SELECT order_id,assignment_version,expected_version FROM assignment_seen
+                              WHERE rider_id=%s AND command_key=%s""", (actor, key))
+        if prior:
+            if (str(prior["order_id"]), prior["assignment_version"], prior["expected_version"]) != (
+                    order_id, assignment, version):
+                raise Denied(409, "key_conflict")
+        elif order["fulfilment_version"] != version or current["seenAt"]:
+            raise Denied(409, "stale_version")
+        else:
+            cur.execute("""INSERT INTO assignment_seen(order_id,assignment_version,rider_id,seen_at,
+                           command_key,expected_version) VALUES (%s,%s,%s,%s,%s,%s)""",
+                        (order_id, assignment, actor, clock(), key, version))
+        return {"orderId": order_id, "assignmentVersion": assignment, "result": "assignment_seen"}
+
+
 def code_for(o):
     value = keyed("delivery-code-v1", f"{o['id']}:{o['proof_id']}:{o['proof_nonce']}")
     return f"{int(value,16) % 1000000:06d}"

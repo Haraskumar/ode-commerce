@@ -1,5 +1,18 @@
 # Pilot test strategy
 
+## Readiness 02: recovery and queue visibility
+
+Use the same Windows setup and [single combined runner](#readiness-01-local-release-checks) below. Focused development checks use `-m m1.sandbox` with these arguments on isolated synthetic clusters:
+
+| Check | Reproduction and expected evidence |
+|---|---|
+| `browser-smoke` (AT-01/10/15) | Start empty. Drop the partner 201 after commit; reload the pending tab. In an isolated Chrome context verify the same customer, open My orders without a reference, fail a list refresh, retry, check all three languages and open the shop order and frozen address. No checkout POST there. Logout denies list/detail. In the first tab an incomplete reply, logout, matching re-verification and denied retries keep the original intent. Explicit recovery returns 200 with the same order. Across godown + partner: 2 purchases, 2 bookings, 1 partner request. |
+| `test --match m1.test_web` | Two customer identities, empty list, bad selectors, tied estimates and cursor boundaries, cross-customer list/detail/destination denial, price/seller change, cancellation and original amount, independent sessions, retained cookie, expiry, disable and recovery hold. |
+| `operator-smoke` (AT-05/09/13/15) | Reload shop and rider pages; simulate offline/online events and check cleared and restored authorized cards. Before release, no direct pickup. Drop the committed rider acknowledgement reply, retry, reload and compare with the manager board. Revoke the rider session behind an active stop, invoke the foreground check, verify no private DOM, then sign back in with MFA. Existing proof, cancellation, three COD closes, Follow-up and layout checks still run. |
+| `test --match m1.test_direct`, `test --match m1.test_workforce`, `workforce-smoke` | Isolated second rider for denial/reassignment only. Test stale generations, reassignment back, replay, grant removal and unchanged custody/version. Passive session and queue reads cannot renew idle time. HTTPS verifies seller isolation, suspended rider, revoked vendor and denied retries. Existing address and readiness tests cover former-holder contact denial, exact deadlines and custody follow-up. |
+
+Synthetic browser events and dropped fetch replies are not field connectivity, notification delivery, locked-screen or human translation evidence.
+
 ## Readiness 01 local release checks
 
 From the repository root after [Windows setup](../README.md#run-the-synthetic-m1-checkout-on-windows), use the project venv, installed Node 24, Chrome or Edge and OpenSSL. No live integrations or stored owner database. Windows restricted-token error 87 requires a local process that can start disposable PostgreSQL. Use **one** [combined runner](../m1/verify.py):

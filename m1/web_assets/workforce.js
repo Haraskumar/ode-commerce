@@ -6,6 +6,8 @@ let selectedOrder, focusAfter, loginMode, signedInName;
 const auth = "/v1/workforce/", staff = "/v1/staff/", vendor = "/v1/vendor/";
 const tasks = staff+"delivery/tasks", orders = staff+"delivery/orders";
 let session, csrf, tab, busy = false, retry, idleTimer, refreshTimer, epoch = 0;
+let passiveRead=false, refreshQueued=false;
+const liveQueue=()=>tab==="tasks" || tab==="requests";
 function status(message="",error=false) {
     notice.className = error ? "error" : "";
     notice.textContent = message;
@@ -49,6 +51,7 @@ async function request(path,data,method="POST",key) {
         if (key) options.headers["Idempotency-Key"] = key;
         options.body = JSON.stringify(data);
     }
+    if (passiveRead && data===undefined) options.headers={"X-ODE-Refresh":"passive"};
     const response = await fetch(path,options);
     const result = await response.json();
     // Authentication can rotate the cookie. Never auto-replay a rejected or uncertain write.
@@ -58,12 +61,14 @@ async function request(path,data,method="POST",key) {
 }
 function forget() {
     epoch++;
+    refreshQueued=false;
     session = csrf = tab = retry = selectedOrder = signedInName = null;
     $("identity").replaceChildren();
     $("exit").replaceChildren();
     clearTimeout(idleTimer);
     clearTimeout(refreshTimer);
     if (dialog.open) dialog.close();
+    $("confirm-info").textContent="";
     view.replaceChildren();
     status();
 }
@@ -71,9 +76,10 @@ function armTimeout() {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {forget(); signIn(); status(t("expired"),true);},session.idleSeconds*1000);
 }
-async function run(fn) {
+async function run(fn,passive=false) {
     if (busy) return;
     busy = true;
+    passiveRead=passive;
     const before = epoch;
     focusAfter = document.activeElement;
     view.inert = $("exit").inert = true;
@@ -81,17 +87,15 @@ async function run(fn) {
     status(t("working"));
     try {
         await fn();
-        if (session) armTimeout();
+        if (session && !passive) armTimeout();
         if (notice.textContent===t("working")) status();
     } catch (err) {
         if (err.status===401 && session && (tab!=="security" ||
                 !await request(auth+"session").then(s=>s.principalId===session.principalId).catch(()=>false))) {
             forget(); signIn(); status(t("expired"),true);
         } else if (retry && (!err.status || err.status>=500)) {
-            status(t("uncertain"),true);
-            view.replaceChildren(el("p",retry.info,"note"),group("actions",button("retry",retry.send),button("check",async()=>{
-                retry=null; await start();
-            },"light")));
+            if (before===epoch && !retry.invalidated) showRetry();
+            else view.replaceChildren(button("refresh",start));
         } else {
             retry = null;
             const message = err.onHold ? "held" : err.reason==="invalid_password" ? "weak" :
@@ -108,6 +112,7 @@ async function run(fn) {
             status(t(words[message] ? message : "network"),true);
         }
     } finally {
+        passiveRead=false;
         busy = false; view.inert = $("exit").inert = false;
         if (focusAfter?.tagName==="H1" || focusAfter?.tagName==="H2") focusHeading(focusAfter);
         else if (focusAfter?.isConnected) focusAfter.focus({preventScroll:true});
@@ -115,7 +120,14 @@ async function run(fn) {
         // Language changes rebuild the screen. Do not discard a one-time setup key or pending retry.
         $("language").disabled = Boolean(view.querySelector("output") || retry);
         if (before!==epoch && !session && !view.childElementCount) signIn();
+        if (refreshQueued && session && !document.hidden) revalidate();
     }
+}
+function showRetry() {
+    status(t("uncertain"),true);
+    view.replaceChildren(el("p",retry.info,"note"),group("actions",button("retry",retry.send),button("check",async()=>{
+        retry=null; await start();
+    },"light")));
 }
 function signIn(mode="login",setup=null) {
     clearTimeout(refreshTimer);
@@ -167,10 +179,11 @@ async function logout(all=false) {
     forget(); signIn();
 }
 async function start() {
-    const previous=session?.principalId;
+    const previous=session?.principalId, generation=epoch;
     try {
         csrf ??= (await request(auth+"csrf")).csrfToken;
         const current=await request(auth+"session");
+        if (generation!==epoch) return;
         if (previous && previous!==current.principalId) {
             forget(); signIn(); status(t("expired"),true); return;
         }
@@ -180,8 +193,20 @@ async function start() {
         if (err.status!==401) throw err;
         forget(); signIn(); return;
     }
-    // Restore the manager's view only after rechecking the same principal and live roles.
-    if (!previous || !["exceptions","followup","dailyCod"].includes(tab)) tab = null;
+    // Never infer success or silently repeat a write after an interruption.
+    if (retry?.assignment) {
+        const {id,version}=retry.assignment;
+        const task=await request(auth+"tasks/"+id);
+        if (generation!==epoch) return;
+        if (task.task!=="assigned" || task.assignmentVersion!==version) retry=null;
+        else retry.info="#"+short(task.orderId)+" · "+t("seenHelp");
+    }
+    if (retry) {
+        retry.invalidated=false;
+        showRetry();
+        return;
+    }
+    if (!previous || !["exceptions","followup","dailyCod","requests","tasks"].includes(tab)) tab = null;
     await load();
 }
 function security(box) {
@@ -267,6 +292,7 @@ async function command(action,info,path,body,method="POST",onConfirm) {
         status(t(result.result==="delivered" ? "delivered" : "recorded"));
     }
     retry={info,send:()=>send(true)};
+    if (action==="markSeen") retry.assignment={id:path.split("/").at(-2),version:body.assignmentVersion};
     await send();
 }
 function card(box,id,state) {
@@ -355,8 +381,12 @@ async function vendorOrders(box,exceptions=false) {
             goods(item,o);
             continue;
         }
-        if (o.partnerState==="pending") {
-            item.append(labelled("clock",t("replyBy")+" "+time(o.respondBy),"inline note"));
+        if (o.partnerState==="late") {
+            item.dataset.attention="late";
+            item.append(pair("replyBy",localStamp(o.respondBy)),el("p",t("lateHelp"),"note"));
+            goods(item,o);
+        } else if (o.partnerState==="pending") {
+            item.append(labelled("clock",t("replyBy")+" "+localStamp(o.respondBy),"inline note"));
             goods(item,o);
             const prep=field(item,"minutes","number");
             prep.min="1";
@@ -421,6 +451,8 @@ async function managerBoard(box) {
         if (o.progress==="pending") item.append(pair("replyBy",localStamp(o.respondBy)));
         if (o.readyEstimate) item.append(pair("readyAt",time(o.readyEstimate)));
         if (o.riderId) item.append(pair("rider",short(o.riderId)));
+        if (o.task==="assigned") item.append(o.riderSeenAt ? pair("seenByRider",localStamp(o.riderSeenAt)) :
+            el("p",t("notSeen"),"note"));
         if (o.task==="failed") item.append(reattempt(o));
         if (o.riders.length) {
             const choice=select(item,"rider",[["",t("chooseRider")],...o.riders.map(id=>[id,t("rider")+" "+short(id)])]);
@@ -472,8 +504,12 @@ async function riderTasks(box) {
         const item=card(box,o.orderId,o.task), ref="#"+short(o.orderId), path=tasks+"/"+o.orderId+"/";
         const expectedVersion=o.version;
         if (o.task==="assigned") {
+            if (o.seenAt) item.append(pair("seenByRider",localStamp(o.seenAt)));
+            else if (o.assignmentVersion) item.append(button("markSeen",()=>command("markSeen",ref+" · "+t("seenHelp"),
+                path+"seen",{expectedVersion,assignmentVersion:o.assignmentVersion}),"light"));
             if (o.pickupSellerId) {
-                item.append(labelled("store",o.pickupShop),el("p",t("waitShop"),"note"));
+                item.append(labelled("store",o.pickupShop),el("p",t(o.shopReleased?"shopReleased":"waitShop"),"note"));
+                if (!o.shopReleased) {goods(item,o); continue;}
                 const checklist=goods(item,o,true);
                 checklist(button("pickup",()=>command("pickup",ref+" · "+o.pickupShop,path+"shop-pickup",
                     {expectedVersion,items:manifest(o),received:true})));
@@ -615,34 +651,72 @@ async function load() {
     }
     const list=el("section");
     list.id="list";
-    const panel=group("workspace",group("row",el("h1",t(tab)),button("refresh",load,"quiet")));
+    const panel=group("workspace",group("row",el("h1",t(tab)),button("refresh",liveQueue()?start:load,"quiet")));
     view.append(group("workspace-grid",nav,panel));
     await pagesForUser[tab](list);
     if (generation!==epoch) return;
     if (!list.childElementCount) list.append(empty(tab==="tasks"?"noTasks":"empty",sectionsIcons[tab]));
+    if (liveQueue()) {
+        const actions=attentionCount(list);
+        const summary=group("row",el("strong",t("attention")+" · "+actions),
+            el("small",t("checkedAt")+" "+time(Date.now())));
+        summary.setAttribute("aria-live","polite");
+        panel.append(summary);
+        list.addEventListener("input",()=>list.dataset.editing="true");
+        refreshTimer=setTimeout(()=>refreshQueue(list,generation),60000);
+    }
     panel.append(list);
-    focusAfter=panel.querySelector("h1");
-    if (tab==="tasks") refreshTimer=setTimeout(()=>expireStops(list,generation),60000);
+    if (!passiveRead) focusAfter=panel.querySelector("h1");
+}
+function attentionCount(list) {
+    return list.querySelectorAll("article[data-attention],article:has([data-action])").length;
+}
+function refreshQueue(list,generation) {
+    if (generation!==epoch || !session || retry || document.hidden) return;
+    // Never replace a checklist, cash amount or proof while someone is entering it.
+    if (busy || dialog.open || list.dataset.editing || list.contains(document.activeElement) ||
+            list.querySelector("details[open],input:checked,input[name=minutes]:valid")) {
+        expireStops(list,generation);
+        return;
+    }
+    for (const stop of list.querySelectorAll(".private")) stop.remove();
+    revalidate();
 }
 function expireStops(list,generation) {
     if (generation!==epoch) return;
     // Hide private destinations on schedule without destroying active inputs or checklists.
     for (const stop of list.querySelectorAll(".private")) stop.remove();
-    list.prepend(group("note row",el("span",t("refreshTask")),button("refresh",start,"light")));
+    list.prepend(group("note row",el("span",t(tab==="tasks"?"refreshTask":"refreshWork")),button("refresh",start,"light")));
 }
 $("language").onchange = () => {
     lang=$("language").value;
     document.documentElement.lang=lang;
     if (session) run(load); else signIn(loginMode);
 };
+function invalidateQueue() {
+    if (!session || tab==="security") return;
+    epoch++;
+    clearTimeout(refreshTimer);
+    if (dialog.open) dialog.close();
+    $("confirm-info").textContent="";
+    if (retry) {
+        retry.invalidated=true;
+        if (retry.assignment) retry.info="";
+    }
+    view.replaceChildren(button("refresh",start));
+    if (!document.hidden) status(t("network"),true);
+}
+function revalidate() {
+    if (!session || tab==="security" || document.hidden) return;
+    refreshQueued=busy;
+    if (!busy) run(start,true);
+}
 document.addEventListener("visibilitychange",()=>{
-    if (document.hidden && session && view.querySelector("#list")) {
-        epoch++;
-        if (dialog.open) dialog.close();
-        view.querySelector("#list").replaceChildren();
-    } else if (!document.hidden && session && !busy && !retry && !view.querySelector("#list")?.childElementCount
-               && !view.querySelector("form")) run(start);
+    if (document.hidden) invalidateQueue();
+    else revalidate();
 });
+window.addEventListener("offline",invalidateQueue);
+window.addEventListener("online",revalidate);
 window.addEventListener("pagehide",forget);
 window.addEventListener("pageshow",event=>{if(event.persisted) run(start);});
 run(start);

@@ -125,5 +125,9 @@ Verified direct ancestry `d46c2e8` → N1B `862a961` → N1C `71f5fa5c61d9ed0ce1
 
 Final combined verification passed all seven stages (163 sandbox tests, both standalone proofs, four smokes) after isolating the rehearsal's synthetic login. The active-order limit was preserved. No checks skipped; nine disposable clusters stopped.
 
+## 20 December 2026 — Readiness 02, local only, pending independent review
+
+At `5533a2c` plus the owner's uncommitted fixes, a verified clean profile needed the full reference (list GET 405) despite exact same-tab recovery working. [Order recovery](API_SPEC.md#verified-order-recovery) now lists only the session owner's purchases and reopens existing tracking. The operator portals revalidate pending work and use [assignment receipts](DATABASE_SCHEMA.md#readiness-02-assignment-receipt-0028) without moving custody. [Focused browser and permission checks](TESTING.md#readiness-02-recovery-and-queue-visibility) passed. No live communication, payment, launch or release decision. Keep the [staffed watch](OPERATIONS.md#staffed-queue-watch).
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

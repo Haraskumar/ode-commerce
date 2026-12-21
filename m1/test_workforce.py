@@ -32,6 +32,34 @@ def invite(login):
 
 
 class WorkforceFoundationTests(unittest.TestCase):
+    def test_assignment_seen_role_transitions(self):
+        from psycopg import errors, sql
+        from .db_grants import runtime_grants
+
+        with fixture_db() as db, db.transaction(force_rollback=True):
+            db.execute("CREATE ROLE ode_operator IN ROLE ode_checkout")
+            modes = [(True, False), (False, False), (True, True)]
+            for before in modes:
+                for after in modes:
+                    for workforce_mode, combined in (before, after, after):
+                        runtime_grants(db, workforce=workforce_mode, combined=combined)
+                    for role in ("ode_checkout", "ode_operator"):
+                        # Non-combined workforce tests intentionally share the checkout role.
+                        allowed = after[0] and (not after[1] or role == "ode_operator")
+                        with db.transaction(force_rollback=True):
+                            db.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+                            for statement in ("SELECT * FROM assignment_seen LIMIT 0",
+                                              "INSERT INTO assignment_seen SELECT * FROM assignment_seen LIMIT 0"):
+                                if allowed:
+                                    db.execute(statement)
+                                else:
+                                    with self.assertRaises(errors.InsufficientPrivilege), db.transaction():
+                                        db.execute(statement)
+                            for operation in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"):
+                                self.assertEqual(db.execute(
+                                    "SELECT has_table_privilege('assignment_seen',%s)", (operation,)
+                                ).fetchone()[0], allowed and operation in ("SELECT","INSERT"))
+
     def test_password_and_one_time_activation(self):
         login = "individual"
         principal,token = invite(login)
@@ -295,6 +323,20 @@ class WorkforceSessionTests(unittest.TestCase):
         checked(b.get(),401)
         checked(a.signin(a.codes[1]),401)
         self.assertEqual(checked(a.get(),200)["principalId"],str(self.principal))
+
+    def test_passive_refresh_cannot_extend_idle_or_bypass_expiry(self):
+        self.enrol()
+        headers = {"HTTP_X_ODE_REFRESH": "passive"}
+        def last_activity():
+            with fixture_db() as db:
+                return db.execute("SELECT seen_at FROM workforce_session WHERE principal_id=%s AND revoked_at IS NULL",
+                                  (self.principal,)).fetchone()[0]
+        initial = last_activity()
+        checked(self.a.get("session", **headers), 200)
+        checked(self.a.get("/v1/vendor/requests", **headers), 200)
+        self.assertEqual(last_activity(), initial)
+        with override_settings(WORKFORCE_IDLE=0):
+            checked(self.a.get("/v1/vendor/requests", **headers), 401)
 
     def test_generic_denial_redaction_and_abuse_budget(self):
         self.enrol()

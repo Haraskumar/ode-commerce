@@ -121,6 +121,16 @@ def run(journey,other,cert):
     rider.request(orders+order_a,status=403)
     rider.request(tasks+order_a,status=404)
     manager.request(orders+order_a+"/assign",{"expectedVersion":3,"riderId":rider_id})
+    detail = rider.request(AUTH+"tasks/"+order_a)
+    if detail["seenAt"] or detail["shopReleased"] or "address" in detail:
+        raise AssertionError("Incorrect pickup visibility")
+    seen = {"expectedVersion":detail["version"], "assignmentVersion":detail["assignmentVersion"]}
+    for _ in range(2):
+        rider.request(tasks+order_a+"/seen",seen,key="seen")
+    current = rider.request(AUTH+"tasks/"+order_a)
+    board = next(o for o in manager.request(AUTH+"board")["orders"] if o["orderId"]==order_a)
+    if not current["seenAt"] or current["seenAt"] != board["riderSeenAt"] or current["version"] != detail["version"]:
+        raise AssertionError("Missing acknowledgement or changed fulfilment")
     rider.request(tasks+order_a)
     rider.request(tasks+order_b,status=404)
     if [o["orderId"] for o in rider.request("/v1/staff/delivery/tasks")["orders"]]!=[order_a]:
@@ -138,7 +148,11 @@ def run(journey,other,cert):
     a.request(vendor_path+order_a+"/accept",accept,key="accept")
     manage("revoke","shop-a",role="vendor",scope=journey.shop.seller)
     a.request(vendor_path+order_a+"/accept",accept,key="accept",status=401)
+    a.request("/v1/vendor/requests",status=401)
     manage("suspend","rider")
+    rider.request(AUTH+"tasks/"+order_a,status=401)
+    rider.request("/v1/staff/delivery/tasks",status=401)
+    rider.request(tasks+order_a+"/seen",seen,key="seen",status=401)
     rider.request(tasks+order_a,status=401)
     b.request("/v1/vendor/offers")
     print("PASS loopback HTTPS: owner, two isolated vendors, site manager, assigned rider; "

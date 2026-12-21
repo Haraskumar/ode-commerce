@@ -65,7 +65,8 @@ def run(journey,other,folder,pin):
                     devices[name] = pyotp.TOTP(data["setup"])
                     reply(devices[name].at(timezone.now(),counter_offset=-1))
                 else:
-                    reply(devices[name].now())
+                    # A second sign-in uses a fresh accepted test-device counter even on a fast host.
+                    reply(devices[name].at(timezone.now(), counter_offset=1 if data.get("reauth") else 0))
             if driver.wait(timeout=10) or len(set(completed))!=3:
                 raise RuntimeError("Operator browser acceptance failed")
         finally:

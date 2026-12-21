@@ -7,6 +7,7 @@ let siteActive = true, serviceAreas = [], otherAreaCount = 0;
 let destinationId, destinationVersion, destination, committedDestination = null, pendingSaveNew = null, saved = [], addressOrigin;
 let resumeCart, nextCart, previousCarts=false;
 let catalogue = [], filter = "all", page, busy = false, focusAfter, statusTimer;
+let nextOrder, orderEpoch=0, resumeOrder, pendingHistory=false, refreshOrders=false;
 let cursors={}, searchTimer, searchVersion=0;
 const offerNames=new Map();
 
@@ -17,8 +18,11 @@ async function api(path, data, headers = {}, method = "POST") {
         options.headers = {"Content-Type":"application/json","X-CSRFToken":csrf,...headers};
         options.body = JSON.stringify(data);
     }
+    const generation=orderEpoch;
     const response = await fetch(path,options);
     const result = await response.json();
+    if (data===undefined && path.startsWith("/v1/orders") &&
+            (generation!==orderEpoch || document.hidden)) throw {obsolete:true};
     if (!response.ok) throw Object.assign(new Error(),{httpStatus:response.status,code:result.error});
     return result;
 }
@@ -41,10 +45,11 @@ function show(id) {
         chooseAddress(committedDestination);
     }
     if (page==="review" && id!=="pending") discardQuote();
+    if (page==="orders" && id!=="orders") clearOrders();
     clearProof();
     for (const section of main.querySelectorAll(":scope > section")) section.hidden = section.id!==id;
     page = id;
-    $("navigation").hidden = ["login","pending"].includes(id);
+    $("navigation").hidden = ["login","pending"].includes(id) || pendingHistory;
     $("logout").hidden = id==="login";
     for (const link of $("navigation").children) {
         const active = link.dataset.page===id || (link.dataset.page==="basket" && id==="review");
@@ -77,19 +82,22 @@ async function run(perform) {
         await perform();
         if ($("status").dataset.step==="working") status();
     } catch (error) {
+        if (error.obsolete) return;
         if (error.httpStatus===401 && page!=="login") {
+            if (page==="orders") clearOrders();
             location.reload();
             return;
         }
         status("error",messageFor(error),true);
         if (!page || page==="login" && !challenge && $("send").disabled) $("reload").hidden=false;
-        if (page==="pending") status("error","uncertain",true);
+        if (page==="pending") status("error",error.httpStatus<500?"recoverDenied":"uncertain",true);
         if (page==="login" && challenge) focusAfter=$("code");
     } finally {
         busy=false;
         main.inert = document.querySelector("header").inert = false;
         if (focusAfter?.tagName==="H1") focusHeading(focusAfter);
         else focusAfter?.focus({preventScroll:true});
+        if (refreshOrders && !document.hidden) resumeOrders();
     }
 }
 function action(id,perform) {
@@ -124,15 +132,16 @@ $("language").onchange=()=>run(async()=>{
     if (page==="review") renderReview();
     if (page==="orders") {
         if (tracked) await track(tracked.orderId);
-        else renderTracking();
+        else await historyPage();
     }
     if (page==="shop" || page==="basket") await browse();
 });
 for (const button of document.querySelectorAll("[data-page]")) {
     button.onclick=()=>run(async()=>{
+        if (pendingHistory) return;
         show(button.dataset.page);
         if (page==="shop") await browse();
-        if (page==="orders" && tracked) await track(tracked.orderId);
+        if (page==="orders") await historyPage();
     });
 }
 action("reload",()=>location.reload());
@@ -741,7 +750,7 @@ function checkout() {
     return api("/v1/orders",{quoteId:quote.quoteId,cartVersion:quote.cartVersion,method:"cod"},{"Idempotency-Key":key});
 }
 async function submit() {
-    if (!quote || !key || !["pending","review"].includes(page)) return;
+    if (pendingHistory || !quote || !key || !["pending","review"].includes(page)) return;
     const recovering=page==="pending";
     if (!recovering) sessionStorage.setItem(pendingKey,JSON.stringify({quoteId:quote.quoteId,cartVersion:quote.cartVersion,key,checkoutScope}));
     $("submit").disabled=true;
@@ -749,7 +758,10 @@ async function submit() {
     let receipt;
     try {
         receipt=await checkout();
+        // A truncated or malformed success is not confirmation. Keep the same intent.
+        if (!/^[0-9a-f-]{36}$/i.test(receipt?.orderId)) throw {code:"uncertain"};
     } catch (error) {
+        if (!error.httpStatus || error.httpStatus>=500) throw error;
         // Middleware rejected this POST, not necessarily the one whose reply was lost.
         if (error.httpStatus===403 && ["csrf_denied","origin_denied"].includes(error.code)) {
             if (!recovering) {
@@ -761,7 +773,7 @@ async function submit() {
             status("rejected",recovering?"recoverDenied":"reviewAgain",true);
             return;
         }
-        if (recovering && [401,403,404].includes(error.httpStatus)) throw error;
+        if (recovering && ([400,401,403,404].includes(error.httpStatus) || error.code==="key_conflict")) throw error;
         if (![400,401,404].includes(error.httpStatus) && !["order_restricted","active_order_limit","address_required",
             "cart_consumed","key_conflict","refresh_quote","refresh_stock","refresh_slot","refresh_cart",
             "godown_consolidation_required"].includes(error.code)) throw error;
@@ -803,35 +815,129 @@ async function submit() {
     tracked=receipt;
     show("orders");
     await track(orderedId);
-    status("ordered","placed");
+    if (tracked.state==="received") status("ordered","placed");
 }
 action("submit",submit);
 action("recover",submit);
+action("check-orders",async()=>{
+    pendingHistory=true;
+    show("orders");
+    await historyPage();
+});
+action("back-pending",()=>{
+    pendingHistory=false;
+    show("pending");
+    status("recover");
+});
 action("retry",async()=>{
+    if (pendingHistory) return;
     const receipt=await checkout();
     if (receipt.orderId!==orderedId) throw {code:"stale"};
     await track(orderedId);
     status("replayed","sameOrder");
 });
 
+function clearOrders() {
+    orderEpoch++;
+    resumeOrder=null;
+    tracked=nextOrder=null;
+    $("reference").value=$("order-number").textContent="";
+    $("history-list").replaceChildren();
+    $("history-more").hidden=true;
+    renderTracking();
+}
+async function historyPage(after=null) {
+    if (!after) clearOrders();
+    const params=new URLSearchParams({limit:10});
+    if (after) params.set("after",after);
+    let result;
+    try {
+        result=await api("/v1/orders?"+params);
+    } catch (error) {
+        if (!error.obsolete) clearOrders();
+        throw error;
+    }
+    const list=$("history-list");
+    if (!after && !result.orders.length) list.append(empty("noOrders","list"));
+    for (const o of result.orders) {
+        const item=el("article","","panel stack");
+        const eta=new Date(o.originalDeliveryEstimate).toLocaleString(lang+"-IN",{
+            timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"
+        });
+        const open=control("openOrder",async()=>{
+            await track(o.orderId);
+            focusAfter=$("order-number");
+            window.scrollTo(0,0);
+        },"light","next");
+        open.dataset.order=o.orderId;
+        item.append(group("row",el("strong","#"+short(o.orderId)),badge(o.state)),
+            labelled("store",o.seller),pair("originalTotal",money(o.originalTotalPaise)),
+            pair("originalEta",eta,"minor"),open);
+        list.append(item);
+    }
+    nextOrder=result.next;
+    $("history-more").hidden=!nextOrder;
+    status("history");
+}
+action("history-more",()=>historyPage(nextOrder));
+action("history-refresh",()=>historyPage());
+action("history-back",()=>historyPage());
+action("order-address",async()=>{
+    const box=$("order-stop");
+    box.replaceChildren();
+    if (!box.hidden) {box.hidden=true; return;}
+    const stop=await api("/v1/orders/"+tracked.orderId+"/destination");
+    if (!document.hidden) {
+        for (const field of addressFields) if (stop[field]) box.append(el("p",stop[field]));
+        box.hidden=false;
+    }
+});
+
 function clearProof() {
     clearTimeout(proofTimer);
     $("delivery-code").textContent="";
+    $("order-stop").replaceChildren();
+    $("order-stop").hidden=true;
+}
+function resumeOrders() {
+    if (busy) {refreshOrders=true; return;}
+    refreshOrders=false;
+    if (page!=="orders") return;
+    const {id,draft}=resumeOrder || {};
+    resumeOrder=null;
+    run(async()=>{
+        if (id) await track(id);
+        else {
+            await historyPage();
+            if (draft) $("reference").value=draft;
+        }
+    });
 }
 document.addEventListener("visibilitychange",()=>{
-    if (document.hidden) clearProof();
+    if (document.hidden) {
+        clearProof();
+        if (page!=="orders") return;
+        const resume={id:tracked?.orderId,draft:$("reference").value};
+        clearOrders();
+        resumeOrder=resume;
+        if (dialog.open) dialog.close();
+        $("confirm-info").textContent="";
+    } else if (page==="orders") resumeOrders();
 });
 window.addEventListener("pageshow",event=>{if (event.persisted) location.reload();});
 function renderTracking() {
     const box=$("tracking"), o=tracked;
     box.replaceChildren();
     clearProof();
+    $("pending-return").hidden=!pendingHistory;
+    $("history").hidden=Boolean(o);
+    $("history-back").hidden=!o;
     $("order-detail").hidden=!o;
     $("lookup-form").hidden=Boolean(o);
     $("lookup").hidden=!o;
     $("proof").disabled=$("proof-box").hidden=!["assigned","in_transit"].includes(o?.deliveryTask);
-    $("retry").hidden=$("retry").disabled=!o || o.orderId!==orderedId || !key || ["delivered","cancelled"].includes(o.state);
-    $("cancel-order").hidden=!["received","confirmed"].includes(o?.state);
+    $("retry").hidden=$("retry").disabled=pendingHistory || !o || o.orderId!==orderedId || !key || ["delivered","cancelled"].includes(o.state);
+    $("cancel-order").hidden=pendingHistory || !["received","confirmed"].includes(o?.state);
     if (!o) return;
     $("order-number").textContent="#"+short(o.orderId);
     const stage=o.deliveryTask || o.partnerState || o.state;
@@ -861,6 +967,7 @@ async function track(id) {
     clearProof();
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw {code:"badReference"};
     try {
+        $("order-detail").hidden=true;
         tracked=await api("/v1/orders/"+encodeURIComponent(id)+"?lang="+lang);
     } catch (error) {
         tracked=null;
@@ -868,6 +975,8 @@ async function track(id) {
         throw error;
     }
     $("reference").value=tracked.orderId;
+    $("history-list").replaceChildren();
+    $("history-more").hidden=true;
     renderTracking();
     status("tracked");
 }
@@ -889,6 +998,7 @@ $("lookup-form").onsubmit=event=>{
 };
 action("refresh",()=>track(tracked.orderId));
 action("cancel-order",async()=>{
+    if (pendingHistory) return;
     const {orderId,version=1}=tracked;
     if (!await confirmAction("cancelOrder","#"+short(orderId)+" · "+t("cancelHelp"))) return;
     try {
@@ -912,12 +1022,18 @@ action("proof",async()=>{
     status("proof");
 });
 action("logout",async()=>{
+    clearOrders();
     await api("/v1/auth/logout",{});
-    const checked=await fetch(orderedId?"/v1/orders/"+orderedId:"/v1/carts",{credentials:"same-origin",cache:"no-store"});
-    if (checked.status!==401) throw {code:"denied"};
-    sessionStorage.removeItem(pendingKey);
-    // Discard all private DOM and in-memory data on sign-out.
-    location.reload();
+    // An unresolved submit may already have committed. Only a matching verified
+    // scope can resume it; enableShopping discards a foreign scope.
+    clearOrders();
+    try {
+        const checked=await fetch(orderedId?"/v1/orders/"+orderedId:"/v1/orders",{credentials:"same-origin",cache:"no-store"});
+        if (checked.status!==401) throw {code:"denied"};
+    } finally {
+        // Never leave private UI behind if the post-logout check loses its reply.
+        location.reload();
+    }
 });
 try {
     const preferred=localStorage.getItem("ode.language");

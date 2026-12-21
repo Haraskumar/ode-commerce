@@ -114,13 +114,14 @@ def board(request,actor,clock):
                 THEN coalesce(v.outcome,CASE WHEN r.respond_by<=%s THEN 'late' ELSE 'pending' END)
                 WHEN p.state='confirmed' AND r.order_id IS NOT NULL THEN 'accepted'
                 ELSE p.state END AS progress, v.ready_at AS "readyEstimate", r.respond_by AS "respondBy",
-            v.hold_detail AS "holdDetail",
+            v.hold_detail AS "holdDetail", seen.seen_at AS "riderSeenAt",
             (origin.order_id IS NOT NULL AND NOT (h.order_id IS NOT NULL AND d.holder_id IS NULL)) AS assignable
             FROM purchase p JOIN quote q ON q.id=p.quote_id JOIN seller_group g ON g.order_id=p.id
             LEFT JOIN partner_request r ON r.order_id=p.id LEFT JOIN partner_decision v ON v.order_id=p.id
             LEFT JOIN m4_dispatch_origin origin ON origin.order_id=p.id
             LEFT JOIN delivery_task d ON d.order_id=p.id
             LEFT JOIN m4_current_assignment a ON a.order_id=p.id
+            LEFT JOIN assignment_seen seen ON seen.order_id=p.id AND seen.assignment_version=a.version
             LEFT JOIN shop_release h ON h.order_id=p.id AND h.assignment_version=a.version
             WHERE p.state NOT IN ('cancelled','delivered')""" + scope +
             " AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT 51",(clock(),*values,after,after))
@@ -139,6 +140,10 @@ def board(request,actor,clock):
 def task_detail(request,actor,clock,order_id):
     order = urls.identifier(order_id)
     result = delivery.detail(actor,"rider",order)
+    if result["task"] == "assigned":
+        # The outer workforce transaction still holds the purchase read lock.
+        with connection.cursor() as cur:
+            result.update(delivery.assignment_status(cur, order, actor) or {})
     # Bind proof to the viewed generation. Never project its nonce, verifier or code.
     if result["task"]=="in_transit":
         with connection.cursor() as cur:

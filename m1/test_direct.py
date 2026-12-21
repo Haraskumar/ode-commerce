@@ -99,6 +99,51 @@ class DirectTests(unittest.TestCase):
             db.execute("UPDATE staff_grant SET ended_at=now() WHERE principal_id=%s",(second_id,))
         checked(pickup(second,6),403)
 
+    def test_assignment_seen_is_not_pickup_and_does_not_follow_reassignment(self):
+        self.accept()
+        checked(self.ready(), 200)
+        manager = staff(self.j.site, "manager")[1]
+        rider_id, rider = staff(self.j.site, "rider")
+        second_id, second = staff(self.j.site, "rider")  # isolated negative fixture
+        queue = "/v1/staff/delivery/tasks"
+        task = queue + "/" + self.order
+        assign = "/v1/staff/delivery/orders/" + self.order + "/assign"
+        def move(target, version):
+            checked(post(manager, assign, {"expectedVersion": version, "riderId": str(target)}), 200)
+        def seen(client, version=4, assignment=4, key="seen"):
+            return post(client, task + "/seen", {"expectedVersion": version, "assignmentVersion": assignment}, key)
+
+        move(rider_id, 3)
+        checked(seen(self.j.shop.client), 403)
+        checked(seen(manager), 403)
+        checked(seen(second), 404)
+        checked(seen(rider, version=3), 409)
+        checked(seen(rider, assignment=3), 409)
+        ack = checked(seen(rider), 200)
+        self.assertEqual(checked(seen(rider), 200), ack)
+        checked(seen(rider, key="again"), 409)
+        checked(seen(rider, version=5), 409)
+        self.assertEqual(checked(rider.get(task), 200)["task"], "assigned")
+        self.assertFalse(checked(self.j.shop.client.get(self.path + "/collection"), 200)["handedOver"])
+        move(second_id, 4)
+        self.assertEqual(checked(rider.get(queue), 200)["orders"], [])
+        checked(rider.get(task), 404)
+        checked(seen(rider), 404)
+        self.assertEqual(checked(second.get(queue), 200)["orders"][0]["orderId"], self.order)
+        checked(seen(second, 5, 5), 200)
+        move(rider_id, 5)
+        checked(seen(rider), 409)
+        checked(seen(rider, 6, 6), 409)  # earlier key cannot acknowledge a new generation
+        checked(seen(rider, 6, 6, "new"), 200)
+        with fixture_db() as db:
+            self.assertEqual(db.execute("""SELECT count(*),max(p.fulfilment_version),count(t.holder_id)
+                FROM assignment_seen a JOIN purchase p ON p.id=a.order_id
+                JOIN delivery_task t ON t.order_id=p.id WHERE p.id=%s""", (self.order,)).fetchone(), (3, 6, 0))
+            db.execute("UPDATE staff_grant SET ended_at=now() WHERE principal_id=%s", (rider_id,))
+        checked(rider.get(queue), 403)
+        checked(rider.get(task), 403)
+        checked(seen(rider, 6, 6, "new"), 403)
+
     def test_missing_verified_claim_blocks_packing_not_cancellation(self):
         self.accept()
         with fixture_db() as db:
