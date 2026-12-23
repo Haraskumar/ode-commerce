@@ -1,3 +1,9 @@
+> **Prototype Overview (FFE–TiE Phase 3 Evaluation):** A working local-first **Django 5.2 + PostgreSQL 17** prototype with four role-based interfaces (**Customer, Retailer, Delivery Partner, Manager**) in **English, हिन्दी, and ગુજરાતી**, running on synthetic data only (not yet hosted on an open public URL).
+> Implemented and tested workflows include checkout with duplicate-order protection, staff **MFA** and strict role isolation, shortage holds, owner-gated intake pause/resume, delivery proof kept distinct from **COD cash reconciliation**, backup/restore drills, and automated browser & API smoke tests.
+> Built with disciplined AI-assisted engineering (**Astra's top model** for implementation and **Helium Extra High** for independent testing/review), with product requirements, architecture decisions, and verification owned directly — see [PRD](docs/PRD.md), [Decisions](docs/DECISIONS.md), [Security](docs/SECURITY.md), and [Progress](docs/PROGRESS.md).
+
+---
+
 # ODE Commerce (working title)
 
 ODE Commerce is a planned doorstep delivery service for households in one configured Gujarat pilot area: Bayad (Aravalli) or Ode (Anand). Customers will be able to order daily essentials from ODE’s godown and local partner shops through a mobile app or website, in Gujarati, Hindi or English. The main pilot question is whether customers come back for a second order.
