@@ -1,0 +1,8 @@
+{
+  "cert": "<absolute certificate chain file>",
+  "key": "<absolute private key file>",
+  "routes": [
+    {"origin":"https://customer.example.invalid:9443","upstream":"<customer integer>","guard":"<customer guard>"},
+    {"origin":"https://staff.example.invalid:9444","upstream":"<staff integer>","guard":"<staff guard>"}
+  ]
+}

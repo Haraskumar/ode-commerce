@@ -52,23 +52,46 @@ def workforce_grants(db, role):
 
 
 def runtime_grants(db, *, workforce: bool, combined: bool):
+    if combined and not workforce:
+        raise ValueError("combined requires workforce")
     db.execute("GRANT USAGE ON SCHEMA public TO ode_checkout")
     db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO ode_checkout")
     db.execute("REVOKE SELECT ON delivery_stop,customer_destination,quote_destination FROM ode_checkout")
     db.execute("REVOKE SELECT ON workforce_security_event,workforce_admin_event,workforce_recovery FROM ode_checkout")
-    if combined:
-        db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")
-        db.execute("GRANT SELECT ON workforce_account,workforce_session,workforce_budget TO ode_operator")
-    db.execute("REVOKE SELECT, INSERT ON assignment_seen FROM ode_checkout")
-    db.execute("REVOKE SELECT, INSERT ON shop_shortage,followup_review FROM ode_checkout")
-    if db.execute("SELECT to_regrole('ode_operator')").fetchone()[0]:
-        db.execute("REVOKE SELECT, INSERT ON assignment_seen,shop_shortage,followup_review FROM ode_operator")
+    # Remove only capabilities installed by the workforce profile. Clear both
+    # possible grantees: the demo operator may inherit the checkout role.
+    for role in ("ode_checkout", "ode_operator"):
+        if not db.execute("SELECT to_regrole(%s)", (role,)).fetchone()[0]:
+            continue
+        db.execute(sql.SQL("""
+            REVOKE SELECT, INSERT ON assignment_seen,shop_shortage,followup_review FROM {role};
+            REVOKE SELECT, UPDATE(password_hash,invitation,invite_until,factor,last_step)
+                ON workforce_account FROM {role};
+            REVOKE SELECT, INSERT, UPDATE(started_at,attempts) ON workforce_budget FROM {role};
+            REVOKE SELECT, INSERT, UPDATE(seen_at,revoked_at,pending_factor,pending_until)
+                ON workforce_session FROM {role};
+            REVOKE INSERT ON workforce_security_event FROM {role};
+            REVOKE EXECUTE ON FUNCTION workforce_enabled(uuid) FROM {role}
+        """).format(role=sql.Identifier(role)))
     if workforce:
         role = "ode_operator" if combined else "ode_checkout"
+        db.execute(sql.SQL("GRANT SELECT ON workforce_account,workforce_session,workforce_budget TO {}")
+                   .format(sql.Identifier(role)))
         db.execute(sql.SQL("GRANT SELECT, INSERT ON assignment_seen,shop_shortage,followup_review TO {}").format(sql.Identifier(role)))
         workforce_grants(db,role)
-    else:
-        db.execute("REVOKE SELECT ON workforce_account,workforce_session,workforce_budget FROM ode_checkout")
+    elif db.execute("SELECT to_regrole('ode_provision')").fetchone()[0]:
+        db.execute("""
+            REVOKE USAGE ON SCHEMA public FROM ode_provision;
+            REVOKE SELECT ON principal,site,zone,seller FROM ode_provision;
+            REVOKE INSERT(enabled) ON principal FROM ode_provision;
+            REVOKE SELECT, INSERT, UPDATE(ended_at) ON staff_grant,vendor_grant FROM ode_provision;
+            REVOKE SELECT, INSERT, UPDATE(invitation,invite_until,password_hash,suspended,last_step)
+                ON workforce_account FROM ode_provision;
+            REVOKE INSERT ON workforce_admin_event FROM ode_provision;
+            REVOKE SELECT, INSERT ON workforce_recovery FROM ode_provision;
+            REVOKE SELECT, INSERT, UPDATE(started_at,attempts) ON workforce_budget FROM ode_provision;
+            REVOKE EXECUTE ON FUNCTION workforce_enabled(uuid) FROM ode_provision
+        """)
     db.execute("""GRANT EXECUTE ON FUNCTION m5_my_destinations(uuid,uuid,uuid),
         m5_write_destination(uuid,uuid,integer,uuid,text,boolean,bytea),
         m5_has_destination(uuid,uuid),m5_remove_destination(uuid,uuid,integer),

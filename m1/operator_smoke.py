@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from . import workforce_admin, workforce_factor
 from .fixture import fixture_db, insert
 from .recovery_fixture import enrol
+from .workforce_smoke import SmokeDevice
 from .web_config import CUSTOMER_PORT, PORT
 
 
@@ -62,11 +63,8 @@ def run(journey,other,folder,pin):
                     continue
                 name = data["login"]
                 if "setup" in data:
-                    devices[name] = pyotp.TOTP(data["setup"])
-                    reply(devices[name].at(timezone.now(),counter_offset=-1))
-                else:
-                    # A second sign-in uses a fresh accepted test-device counter even on a fast host.
-                    reply(devices[name].at(timezone.now(), counter_offset=1 if data.get("reauth") else 0))
+                    devices[name] = SmokeDevice(pyotp.TOTP(data["setup"]))
+                reply(devices[name].next_code())
             if driver.wait(timeout=10) or len(set(completed))!=3:
                 raise RuntimeError("Operator browser acceptance failed")
         finally:

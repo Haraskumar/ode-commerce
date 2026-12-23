@@ -26,9 +26,13 @@ class LoopbackBoundary:
     origin = ORIGIN
     def __init__(self, get_response):
         self.get_response = get_response
+        if getattr(settings, "ODE_PRIVATE", False):
+            self.origin = settings.ODE_ORIGIN
+            self.authority = self.origin.removeprefix("https://")
 
     def enabled(self):
-        return settings.ODE_BROWSER_DEMO and not settings.WORKFORCE_WEB and identity.local_enabled()
+        return not settings.WORKFORCE_WEB and (
+            getattr(settings, "ODE_PRIVATE", False) or (settings.ODE_BROWSER_DEMO and identity.local_enabled()))
 
     def __call__(self, request):
         health.begin(request)
@@ -91,6 +95,8 @@ def bootstrap(request):
 
 @require_GET
 def page(request):
+    if getattr(settings, "ODE_PRIVATE", False):
+        return HttpResponse("Customer verification unavailable.", status=503, content_type="text/plain")
     # Authorize only the exact static CSS in this document. No user data or inline scripts.
     css = "\n".join((ASSETS / name).read_text(encoding="utf8") for name in ("ui.css", "customer.css"))
     html = (ASSETS / "index.html").read_text(encoding="utf8").replace("/* bundled styles */", css)

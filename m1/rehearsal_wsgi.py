@@ -78,6 +78,20 @@ def application_factory():
     return application
 
 
+def control():
+    print("ready", flush=True)
+    if settings.ODE_BROWSER_DEMO:
+        from multiprocessing.connection import PipeConnection
+        with PipeConnection(int(os.environ.pop("ODE_SHIFT_PIPE")), readable=False) as sender:
+            for line in sys.stdin:
+                if re.fullmatch("[0-9]{2}", line.strip()):
+                    message = settings.LOGIN_DELIVERY.take("+120255501"+line.strip())
+                    sender.send_bytes(json.dumps(message).encode())
+                    del message
+    else:
+        sys.stdin.readline()
+
+
 def serve(folder):
     app = application_factory()
     from .browser_demo import DemoServer, QuietHandler
@@ -96,17 +110,7 @@ def serve(folder):
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            print("ready", flush=True)
-            if settings.ODE_BROWSER_DEMO:
-                from multiprocessing.connection import PipeConnection
-                with PipeConnection(int(os.environ.pop("ODE_SHIFT_PIPE")), readable=False) as sender:
-                    for line in sys.stdin:
-                        if re.fullmatch("[0-9]{2}", line.strip()):
-                            message = settings.LOGIN_DELIVERY.take("+120255501"+line.strip())
-                            sender.send_bytes(json.dumps(message).encode())
-                            del message
-            else:
-                sys.stdin.readline()
+            control()
         finally:
             server.shutdown()
             thread.join()

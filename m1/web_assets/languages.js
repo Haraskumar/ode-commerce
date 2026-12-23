@@ -112,6 +112,7 @@ const words = {
  customer_unavailable:["Customer unavailable","ગ્રાહક નથી","ग्राहक उपलब्ध नहीं"],customer_refused:["Customer refused","ગ્રાહકે ના પાડી","ग्राहक ने मना किया"],
  payment_unavailable:["Payment unavailable","ચુકવણી નથી","भुगतान नहीं हुआ"],fail:["Report failure","નિષ્ફળતા નોંધો","असफलता दर्ज करें"],
  heldCash:["Cash held by rider","રાઇડર પાસે રોકડ","राइडर के पास नकद"],overage:["Excess","વધારો","अधिक"],closed:["Reconciled","હિસાબ પૂર્ણ","मिलान पूरा"],
+ collectionRef:["Collection ref","વસૂલી સંદર્ભ","वसूली संदर्भ"],
  receipt:["Receipt","રસીદ","रसीद"],received:["Received","મળ્યા","मिले"],difference:["Difference","તફાવત","अंतर"],
  actual:["Cash received (₹)","મળેલી રોકડ (₹)","मिला नकद (₹)"],handover:["Acknowledge cash","રોકડની પુષ્ટિ","नकद की पुष्टि"],
  wrong_proof:["Incorrect delivery code","ખોટો કોડ","गलत कोड"],code_expired:["Code expired","કોડ સમાપ્ત","कोड समाप्त"],

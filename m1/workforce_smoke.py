@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 import json
 import secrets
 import ssl
+import time
 from uuid import uuid4
 from datetime import timedelta
 from unittest.mock import patch
@@ -21,6 +22,26 @@ from .urls import LocalSessionChannel
 from .web_config import AUTHORITY, COOKIE, ORIGIN, WORKFORCE_COOKIE
 
 AUTH = "/v1/workforce/"
+
+
+class SmokeDevice:
+    """Issue fresh test-device counters without racing a real HTTPS round trip."""
+    def __init__(self, auth):
+        self.auth = auth
+        self.last = -1
+
+    def next_code(self):
+        # A previous-window code can already be two steps old at verification.
+        # Start at current, then wait if a third action would exceed +1.
+        deadline = time.monotonic()+self.auth.interval+1
+        now = self.auth.timecode(timezone.now())
+        while self.last > now:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("test device clock did not advance")
+            time.sleep(0.25)
+            now = self.auth.timecode(timezone.now())
+        self.last = max(now,self.last+1)
+        return self.auth.generate_otp(self.last)
 
 
 class Browser:
@@ -56,9 +77,10 @@ class Browser:
         result = self.request(AUTH+"activate",{"login":login,"password":self.password,"invitation":invitation})
         self.auth = pyotp.parse_uri(result["provisioningUri"])
         self.request("/v1/vendor/offers",status=401)
-        self.request(AUTH+"confirm",{"code":self.auth.at(timezone.now(),counter_offset=-1)})
+        device = SmokeDevice(self.auth)
+        self.request(AUTH+"confirm",{"code":device.next_code()})
         self.request(AUTH+"logout",{})
-        self.request(AUTH+"login",{"login":login,"password":self.password,"code":self.auth.now()})
+        self.request(AUTH+"login",{"login":login,"password":self.password,"code":device.next_code()})
         return self.request(AUTH+"session")["principalId"]
 
 
@@ -70,7 +92,8 @@ def run(journey,other,cert):
     workforce_admin.bootstrap("owner",token)
     owner.onboard("owner",token)
 
-    owner_time = timezone.now()
+    # The HTTPS sign-in may just have consumed the next counter.
+    owner_time = timezone.now()+timedelta(seconds=30)
     def manage(action,login,**params):
         nonlocal owner_time
         owner_time += timedelta(seconds=30)

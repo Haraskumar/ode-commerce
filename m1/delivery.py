@@ -176,7 +176,8 @@ def code_for(o):
 
 def require_delivery_profile():
     # Rehearsal staff verify delivery proof, never customer login challenges.
-    if getattr(settings, "ODE_REHEARSAL", False) and settings.DELIVERY_SECRET and settings.WORKFORCE_WEB:
+    if ((getattr(settings, "ODE_REHEARSAL", False) or getattr(settings, "ODE_PRIVATE", False))
+            and settings.DELIVERY_SECRET and settings.WORKFORCE_WEB):
         return
     require_local()
 

@@ -133,5 +133,9 @@ At `5533a2c` plus the owner's uncommitted fixes, a verified clean profile needed
 
 Preserved the reviewed uncommitted R02 candidate on 5533a2c. Corrected retry generation checks, overdue counts, private history resume, recovery state/refusal and effective receipt grants. [Dedicated synthetic shift](LOCAL_OWNER.md#readiness-03--persistent-rehearsal), test-only challenge delivery, owner intake gate, shop shortage hold, manager review and [recovery runbook](OPERATIONS.md#persistent-synthetic-shift) added. Focused PostgreSQL/Chrome checks and TLS restart, COD and DB outage drills passed during development. See [verification procedure](TESTING.md#readiness-03-verification) for scope. No automatic resolution, real provider, production server, deployment or launch approval.
 
+## 22 December 2026 — Readiness 04, local candidate for Helium
+
+Based on 754cf89 with five incoming owner UI/smoke edits retained. R03-01 remains in both manager views. Corrected residual workforce privileges and added [private staging and the synthetic Waitress/TLS stack](PRIVATE_STAGING.md), [fenced encrypted recovery and physical uncertainty procedures](OPERATIONS.md#encrypted-recovery), eight application-commit interruption cases and a [single gate](TESTING.md#readiness-04-local-gate). A previous-window test authenticator could expire during a request; the smoke clients now spend monotonically increasing counters without changing verification policy. Customer staging OTP remains disabled, not a test fallback. No remote access, deployment, release, physical-phone or off-site recovery claim.
+
 ## Session entry template
 Date / issue ID / branch / agent and model / goal / files changed / commands and test outcomes / review findings / decisions / blockers / next task / human approval.

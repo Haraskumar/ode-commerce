@@ -1,8 +1,25 @@
 # Pilot test strategy
 
+## Readiness 04 local gate
+
+One [existing runner](../m1/verify.py), no outer database, one invocation per check. After [Windows setup](../README.md#run-the-synthetic-m1-checkout-on-windows) and the [server wheel](PRIVATE_STAGING.md#choose-the-boundary), with Node 24, desktop Chrome or Edge and OpenSSL 3 CMS available:
+
+```powershell
+.\.venv\Scripts\python.exe -m m1.verify
+```
+
+This is also the **CI entry point** for a clean unprivileged Windows x64 worker with the same pinned dependencies. Use a read-only checkout token, writable local scratch, no organization secrets, deployment step, external database or active interactive services. Do not publish profiles, captures, data directories, key material or raw service logs. No hosted CI run is implied. Use `--fast` only for dependency and Node syntax checks; that is **not** a release pass. A missing prerequisite, failed child, zero tests, required skip or missing stage evidence makes the full run nonzero. Independent checks continue after a stage failure. Keep their named status, exit code and elapsed time.
+
+The seven original suites below are followed by populated upgrade, persistent rehearsal, the grant matrix, private preflight + TLS/backup CLI, Waitress rehearsal, encrypted restore and abrupt-exit tests. The last seven are separate expensive peers, not extra manual steps. Rule coverage: AT-05/06/07 (direct dispatch, stock, hold only), AT-09/13/15 (proof, reassignment, scope and cash), SEC-01 (real denied SQL, sessions, CSRF and origins). No consent, commercial or UPI expansion.
+
+- `-m m1.sandbox grant-drill`: start before any runtime grants; fresh vs every ordered pair with repeated setup for inheriting, independent and non-inheriting/non-settable operator roles. Include column, function, PUBLIC, sequence and schema checks.
+- `-m m1.sandbox private-drill`: scratch template only, both restricted settings, expected provider refusal, Django deployment checks, real TLS edge, 10-second upstream deadline and backup CLI. `-m m1.test_stack`: marked synthetic shift, distinct hosts, cookie safety, untrusted Host, fake forwarding and cross-origin denials, TOTP, restart and COD.
+- `-m m1.sandbox restore-drill`: [fenced recovery](OPERATIONS.md#encrypted-recovery). `-m m1.test_crash`: one-shot Django request workers exit just before and just after the outer durable PostgreSQL commit. Real session, CSRF and same-key HTTPS retry; compare raw counts, versions, held stock, holder and money. This is neither PostgreSQL power loss nor a host crash.
+- The existing operator Chrome matrix checks English, Gujarati and Hindi at 320, 360, 390, 412, 768 and 1280 CSS px including R03-01 assigned-shortage precedence in both Board views. Browser fixture projections are distinct from the database shortage cases. [Phone evidence](PRIVATE_STAGING.md#phone-card--after-separate-authorization-only) remains pending.
+
 ## Readiness 03 verification
 
-Run from the repository root after [setup](../README.md#run-the-synthetic-m1-checkout-on-windows). Keep 8765/8766 untouched. In addition to the seven-stage [combined check](#readiness-01-local-release-checks), run these two standalone checks once on the same candidate:
+Historical R03 procedure. Keep 8765/8766 untouched. These checks are now included in the [full gate](#readiness-04-local-gate); use them independently only while developing:
 
 ```powershell
 .\.venv\Scripts\python.exe -m m1.sandbox delivery-upgrade
@@ -34,7 +51,7 @@ From the repository root after [Windows setup](../README.md#run-the-synthetic-m1
 .\.venv\Scripts\python.exe -m m1.verify
 ```
 
-Runs the sandbox suite (including [pilot scenarios](../m1/test_readiness.py)), standalone catalogue proof, standalone local-owner proof, customer browser, operator portals, workforce HTTPS and two-shop smokes once each as separate processes. Each owns its own fresh database lifecycle; the standalone proofs deliberately test restart. No enclosing cluster. **All seven are required**, including P2-02 in [browser-smoke](../scripts/browser-smoke.mjs). A failure returns nonzero and marks remaining checks SKIPPED, not passed. Do not also run each component for the same release check. Smoke listeners use probed ephemeral loopback ports, exact origins and per-run TLS trust; do not stop interactive 8765/8766 listeners.
+Runs the sandbox suite (including [pilot scenarios](../m1/test_readiness.py)), standalone catalogue proof, standalone local-owner proof, customer browser, operator portals, workforce HTTPS and two-shop smokes once each as separate processes. Each owns its own fresh database lifecycle; the standalone proofs deliberately test restart. No enclosing cluster. **All seven are required**, including P2-02 in [browser-smoke](../scripts/browser-smoke.mjs), as well as the [R04 stages](#readiness-04-local-gate). Do not also run each component for the same release check. Smoke listeners use probed ephemeral loopback ports, exact origins and per-run TLS trust; do not stop interactive 8765/8766 listeners.
 
 For focused development only, use `.\.venv\Scripts\python.exe -m m1.sandbox` followed by:
 

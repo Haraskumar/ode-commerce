@@ -31,6 +31,8 @@ li strong { font-size:.94rem }
 .private h2 { font-weight:720 }
 .private p { margin-top:6px }
 summary { min-height:48px; padding:12px 0; font-weight:630; color:var(--danger) }
+summary.neutral { color:var(--ink) }
+summary.warning { color:#714709 }
 details { border-top:1px solid var(--line) }
 details .actions { margin-top:10px }
 output { display:block; font:600 1.05rem monospace; letter-spacing:.04em; background:var(--mint); padding:12px; border-radius:10px; user-select:all }

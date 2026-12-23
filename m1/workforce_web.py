@@ -15,7 +15,8 @@ from .web_config import ORIGIN, WORKFORCE_COOKIE
 
 class WorkforceBoundary(LoopbackBoundary):
     def enabled(self):
-        return (settings.WORKFORCE_WEB and not settings.ODE_BROWSER_DEMO and (identity.local_enabled() or getattr(settings, "ODE_REHEARSAL", False))
+        return (settings.WORKFORCE_WEB and not settings.ODE_BROWSER_DEMO and (identity.local_enabled() or getattr(settings, "ODE_REHEARSAL", False)
+                or getattr(settings, "ODE_PRIVATE", False))
                 and not settings.M2_ALLOW_SYNTHETIC_STAFF)
 
     def __call__(self, request):
@@ -42,7 +43,7 @@ class WorkforceCookie:
         if ("Authorization" in request.headers or any(k in request.META for k in
                 ("ode.synthetic_actor","ode.staff_actor","ode.local_session"))):
             return JsonResponse({"error":"unsupported_auth"},status=401)
-        if request.method not in ("GET","HEAD") and request.headers.get("Origin")!=ORIGIN:
+        if request.method not in ("GET","HEAD") and request.headers.get("Origin")!=getattr(settings, "ODE_ORIGIN", ORIGIN):
             return JsonResponse({"error":"origin_denied"},status=403)
         request.workforce_token = request.COOKIES.get(WORKFORCE_COOKIE,"")
         response = self.get_response(request)

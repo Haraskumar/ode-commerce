@@ -589,7 +589,7 @@ async function cash(box,manager) {
     for (const c of receipts) {
         const item=card(box,c.orderId,c.heldPaise?"heldCash":c.overagePaise?"overage":"closed");
         item.dataset.receipt=c.collectionRef;
-        item.append(el("p",t("rider")+" "+short(c.riderId)+" · "+t("receipt")+" "+short(c.collectionRef),"minor"));
+        item.append(el("p",t("rider")+" "+short(c.riderId)+" · "+t("collectionRef")+" "+short(c.collectionRef),"minor"));
         item.append(pair("collected",money(c.collectedPaise)),pair("acknowledged",money(c.acknowledgedPaise)),
             pair(c.overagePaise?"overage":"withRider",money(c.overagePaise || c.heldPaise),
                 c.overagePaise>0 || c.heldPaise>0?"tone warning":"tone"));
@@ -625,9 +625,12 @@ async function dailyCod(box) {
     summary.append(el("p",t("cashScope"),"minor"));
     box.append(summary);
     for (const rider of report.riders) {
+        const riderDiscrepancy=rider.heldPaise>0 || rider.overagePaise>0;
+        const riderStatus=rider.heldPaise>0?"heldCash":rider.overagePaise>0?"overage":"closed";
         const section=el("details","","panel");
-        section.append(el("summary",t("rider")+" "+short(rider.riderId)+" · "+t("withRider")+" "+money(rider.heldPaise)
-            +" · "+t("overage")+" "+money(rider.overagePaise)));
+        section.append(el("summary",t("rider")+" "+short(rider.riderId)+" · "+t(riderStatus)+" · "
+            +t("withRider")+" "+money(rider.heldPaise)+" · "+t("overage")+" "+money(rider.overagePaise),
+            riderDiscrepancy?"warning":"neutral"));
         cashBalance(section,rider);
         box.append(section);
     }
@@ -641,8 +644,10 @@ async function dailyCod(box) {
         item.append(pair("billTotal",money(order.billedPaise)),pair("due",money(order.duePaise)));
         if (!order.collections.length) item.append(el("p",t("noCollection"),"minor"));
         for (const entry of order.collections) {
+            const entryStatus=entry.heldPaise>0?"heldCash":entry.overagePaise>0?"overage":"closed";
             const details=el("details");
-            details.append(el("summary",t("rider")+" "+short(entry.riderId)+" · "+t("receipt")+" "+short(entry.collectionRef)),
+            details.append(el("summary",t("rider")+" "+short(entry.riderId)+" · "+t("collectionRef")+" "+short(entry.collectionRef)
+                    +" · "+t(entryStatus),entry.differencePaise?"warning":"neutral"),
                 el("small",entry.collectionRef),pair("collected",money(entry.collectedPaise)),
                 el("small",localStamp(entry.collectedAt)));
             if (!entry.receipts.length) details.append(el("p",t("noReceipt"),"note"));

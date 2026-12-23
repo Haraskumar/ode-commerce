@@ -1,0 +1,20 @@
+{
+  "profile": "private-staging",
+  "database": "ode_private",
+  "role": "ode_operator",
+  "dbPort": "<integer>",
+  "dbPassword": "<independent SCRAM password>",
+  "site": "<site UUID>",
+  "instance": "<deployment UUID>",
+  "customer": "https://customer.example.invalid:9443",
+  "staff": "https://staff.example.invalid:9444",
+  "provider": "disabled",
+  "upstream": "<staff upstream integer>",
+  "guard": "<staff edge shared 32-byte hex secret>",
+  "django": "<staff 32-byte hex secret>",
+  "proof": "<delivery-only 32-byte hex secret>",
+  "addressActive": "<active id>",
+  "addressKeys": {"<id>": "<base64 32-byte key>"},
+  "factorActive": "<active id>",
+  "factorKeys": {"<id>": "<32-byte hex key>"}
+}

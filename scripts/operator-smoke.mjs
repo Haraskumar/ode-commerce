@@ -787,6 +787,16 @@ try {
             await manager.act("handover",true,card);
             await checkCash(manager,50,true);
             await verifyClose(215,165,50,2);
+            if (!await manager.evaluate(`(()=>{
+                const summary=view.querySelector(".panel summary");
+                return summary && summary.classList.contains("warning") &&
+                    summary.textContent.includes(t("heldCash")) &&
+                    [...view.querySelectorAll("[data-order] summary")].some(s=>
+                        s.classList.contains("warning") && s.textContent.includes(t("collectionRef")) &&
+                        s.textContent.includes(t("heldCash")) && !s.textContent.includes(t("receipt"))) &&
+                    [...view.querySelectorAll("[data-order] summary")].some(s=>
+                        s.classList.contains("neutral") && s.textContent.includes(t("closed")));
+            })()`)) throw Error("Daily COD discrepancy/reconciled status styling or label mismatch");
             await manager.act("managerCash");
         }
         if (multi) {
@@ -803,8 +813,17 @@ try {
             await verifyClose(335,335,0,3);
             await manager.click(card+" summary");
             await manager.layout();
-            if (!await manager.evaluate('view.querySelectorAll("[data-order] details .pair").length===7'))
-                throw Error("Missing split manager receipt or duplicated collection");
+            if (!await manager.evaluate(`(()=>{
+                const summaries=[...view.querySelectorAll("summary")];
+                return view.querySelectorAll("[data-order] details .pair").length===7 &&
+                    summaries.length>0 && summaries.every(s=>
+                        s.classList.contains("neutral") && s.textContent.includes(t("closed")) &&
+                        !s.textContent.includes(t("receipt")) &&
+                        getComputedStyle(s).color==="rgb(20, 47, 40)") &&
+                    [...view.querySelectorAll("[data-order] summary")].every(s=>
+                        s.textContent.includes(t("collectionRef")));
+            })()`))
+                throw Error("Missing split manager receipt, wrong collection label, or non-neutral reconciled summary");
             await manager.matrix("manager-daily-cod",true);
             console.error("PASS read-only daily COD, short and split receipts, three orders and cancelled order excluded");
         }

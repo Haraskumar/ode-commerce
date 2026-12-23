@@ -36,7 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("test", "demo", "packing-demo", "delivery-demo", "delivery-upgrade",
                                           "vendor-demo", "partner-demo", "direct-demo", "restore-drill", "browser", "browser-smoke", "two-vendor-smoke",
-                                          "workforce","workforce-smoke","operator-smoke"))
+                                          "workforce","workforce-smoke","operator-smoke","grant-drill","private-drill"))
     parser.add_argument("--match", help="unittest -k pattern for a focused test run")
     args = parser.parse_args()
     if subprocess.check_output([PG / "postgres.exe", "--version"], text=True).strip() != "postgres (PostgreSQL) 17.12":
@@ -77,7 +77,7 @@ def main():
         port = sock.getsockname()[1]
     ctl = [str(PG / "pg_ctl.exe"), "-D", str(data)]
     subprocess.run([*ctl, "-w", "-l", str(folder / "server.log"), "-o",
-                    f"-h 127.0.0.1 -p {port}", "start"], check=True, env=env)
+                    f"-h 127.0.0.1 -p {port} -c log_min_error_statement=panic -c log_parameter_max_length_on_error=0", "start"], check=True, env=env)
     try:
         # Authenticate with a per-run random secret; verify data_directory before writes.
         with psycopg.connect(host="127.0.0.1", port=port, user="ode_fixture", password=admin,
@@ -101,8 +101,19 @@ def main():
             return
         for _ in range(2):
             subprocess.run(migrate, cwd=ROOT, env=env, check=True)
+        if args.action == "private-drill":
+            from .private_drill import run
+            run(port, admin, runtime)
+            return
         with psycopg.connect(host="127.0.0.1", port=port, user="ode_fixture", password=admin,
                              dbname="ode_m1_test") as db:
+            if args.action == "restore-drill":
+                from .db_grants import owner_grants
+                owner_grants(db)
+            if args.action == "grant-drill":
+                from .grant_drill import run
+                run(db)
+                return
             runtime_grants(db, workforce=workforce, combined=combined)
             if workforce:
                 env["ODE_WORKFORCE_ADMIN_PASSWORD"] = provision
@@ -146,7 +157,7 @@ def main():
             env["ODE_WORKFORCE_KEYS"] = json.dumps(recovery["workforce_keys"])
             subprocess.run([sys.executable,"-m","m1.recovery_fixture"],cwd=ROOT,env=env,check=True)
             from .restore_drill import run
-            run(PG, folder, port, admin, env, recovery)
+            run(port, admin, recovery)
     finally:
         subprocess.run([*ctl, "-m", "fast", "-w", "stop"], env=env, check=True)
         print(f"Stopped disposable cluster: {folder}")

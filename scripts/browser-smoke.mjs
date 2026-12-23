@@ -151,35 +151,89 @@ try {
         // Observe the actual outgoing quote, not just the editor or review text.
         // The only injected fault is dropping a committed save-new reply.
         await evaluate(`(() => {
-            const original=window.fetch;
+            let transport=window.fetch;
             window.addressProbe={writes:[],quotes:[],loseReply:true};
-            window.fetch=async (path,options={})=>{
-                const write=path.startsWith("/v1/addresses/") && options.method!=="GET";
-                if (write) addressProbe.writes.push(path.split("/").pop());
-                if (path==="/v1/address-quotes") {
-                    const {addressId,addressVersion}=JSON.parse(options.body);
+            const inspect=(input,options={})=>{
+                const isRequest=typeof Request!=="undefined" && input instanceof Request;
+                const rawUrl=isRequest ? input.url : String(input);
+                const url=new URL(rawUrl,location.origin);
+                const method=String(options.method ?? (isRequest ? input.method : "GET")).toUpperCase();
+                const sameOrigin=url.origin===location.origin;
+                const write=sameOrigin && url.pathname.startsWith("/v1/addresses/") && !["GET","HEAD"].includes(method);
+                return {sameOrigin,path:url.pathname,method,write,id:url.pathname.split("/").pop()};
+            };
+            window.fetch=async (input,options={})=>{
+                const req=inspect(input,options);
+                if (req.write) addressProbe.writes.push([req.method,req.path,req.id]);
+                if (req.sameOrigin && req.path==="/v1/address-quotes" && req.method==="POST") {
+                    const bodyText=options.body ?? (typeof Request!=="undefined" && input instanceof Request
+                        ? await input.clone().text() : undefined);
+                    const {addressId,addressVersion}=JSON.parse(bodyText);
                     addressProbe.quotes.push([addressId,addressVersion]);
                 }
-                const response=await original(path,options);
-                if (write && response.ok && addressProbe.loseReply) {
+                const response=await transport(input,options);
+                if (req.write && response.ok && addressProbe.loseReply) {
                     addressProbe.loseReply=false;
                     throw Error("Lost save reply");
                 }
                 return response;
             };
+            window.addressProbe.verifyWrapper=async ()=>{
+                const savedTransport=transport, savedWrites=addressProbe.writes.slice(),
+                    savedQuotes=addressProbe.quotes.slice(), savedLose=addressProbe.loseReply;
+                transport=async ()=>Response.json({},{status:200});
+                addressProbe.writes=[];
+                addressProbe.quotes=[];
+                addressProbe.loseReply=false;
+                try {
+                    const probeUrl="/v1/addresses/00000000-0000-0000-0000-000000000001";
+                    await window.fetch(probeUrl);
+                    await window.fetch(probeUrl,{method:"get"});
+                    await window.fetch(new Request(probeUrl));
+                    await window.fetch(new Request(probeUrl,{method:"PUT"}),{method:"GET"});
+                    await window.fetch(new Request(probeUrl,{method:"HEAD"}));
+                    await window.fetch("https://other.invalid"+probeUrl,{method:"PUT"});
+                    const afterSafe=addressProbe.writes.slice();
+                    await window.fetch(new Request(probeUrl,{method:"PUT"}));
+                    await window.fetch(new Request(probeUrl,{method:"GET"}),{method:"put"});
+                    await window.fetch(probeUrl,{method:"PUT"});
+                    await window.fetch(new URL(probeUrl,location.origin),{method:"PUT"});
+                    return {
+                        safeCount:afterSafe.length,
+                        detected:addressProbe.writes.map(([method,path])=>[method,path])
+                    };
+                } finally {
+                    transport=savedTransport;
+                    addressProbe.writes=savedWrites;
+                    addressProbe.quotes=savedQuotes;
+                    addressProbe.loseReply=savedLose;
+                }
+            };
         })()`);
+        const probeSelf=await evaluate("addressProbe.verifyWrapper()");
+        const probeTarget="/v1/addresses/00000000-0000-0000-0000-000000000001";
+        if (probeSelf.safeCount!==0 || probeSelf.detected.length!==4 ||
+                !probeSelf.detected.every(([method,path])=>method==="PUT" && path===probeTarget))
+            throw Error("Address request wrapper misclassified GET or missed PUT");
+        const mark=()=>evaluate("addressProbe.writes.length");
+        const checkWritesSince=async (before,expected)=>{
+            const delta=await evaluate(`addressProbe.writes.slice(${before}).map(([method,path])=>[method,path])`);
+            if (JSON.stringify(delta)!==JSON.stringify(expected))
+                throw Error("Unexpected address write delta: "+JSON.stringify(delta)+" expected "+JSON.stringify(expected));
+        };
         const edit=async value=>evaluate(`$("address").value=${JSON.stringify(value)};
             $("address").dispatchEvent(new Event("input")); true`);
         const select=async id=>evaluate(`$("saved-address").value=${JSON.stringify(id)};
             $("saved-address").dispatchEvent(new Event("change")); true`);
-        const checkQuote=async (id,version,writes)=>{
+        const checkQuote=async (id,version,expectedWrites,before)=>{
             await step("quoted");
-            const probe=await evaluate("({writes:addressProbe.writes.length,quotes:addressProbe.quotes.splice(0)})");
-            if (probe.writes!==writes || probe.quotes.length!==1 ||
-                    probe.quotes[0][0]!==id || probe.quotes[0][1]!==version)
-                throw Error("Unexpected address write or wrong quote destination/version");
+            await checkWritesSince(before,expectedWrites);
+            const quotes=await evaluate("addressProbe.quotes.splice(0)");
+            if (quotes.length!==1 || quotes[0][0]!==id || quotes[0][1]!==version)
+                throw Error("Wrong quote destination/version");
             await checkAddressStorage();
         };
+        const beforeSaveNew=await mark();
         await click("#bill button");
         await edit("Beta Road");
         await click("#save-new");
@@ -193,16 +247,16 @@ try {
                 addresses.find(a=>a.address===label)?.addressId)];
         })()`);
         const [size,a,b]=book;
-        if (size!==2 || !a || !b || a===b ||
-            !await evaluate(`addressProbe.writes.every(id=>id===${JSON.stringify(b)})`))
+        if (size!==2 || !a || !b || a===b)
             throw Error("Retry did not preserve the new saved address");
-        await checkQuote(b,1,2);
-        await evaluate("addressProbe.writes.length=0");
+        await checkQuote(b,1,[["PUT","/v1/addresses/"+b],["PUT","/v1/addresses/"+b]],beforeSaveNew);
+        const beforeSelectA=await mark();
         await click("#bill button");
         await select(a);
         await click("#use-address");
-        await checkQuote(a,1,0);
+        await checkQuote(a,1,[],beforeSelectA);
         for (const exit of ["#cart-link",'#navigation [data-page="shop"]','#navigation [data-page="orders"]',"#address-back"]) {
+            const beforeExit=await mark();
             await click("#bill button");
             await select(b);
             await edit("Draft Lane");
@@ -210,34 +264,41 @@ try {
             await waitFor(()=>evaluate('!main.inert && $("address-page").hidden'),"leave address editor");
             if (!await evaluate('!$("basket").hidden')) await click("#cart-link");
             await click("#cart-lines [data-action=quote]");
-            await checkQuote(a,1,0);
+            await checkQuote(a,1,[],beforeExit);
         }
+        const beforeSelectB=await mark();
         await click("#bill button");
         await select(b);
         await click("#use-address");
-        await checkQuote(b,1,0);
+        await checkQuote(b,1,[],beforeSelectB);
+        const beforeNavB=await mark();
         await click('#navigation [data-page="shop"]');
         await step("browsed");
         await click("#cart-link");
         await click("#cart-lines [data-action=quote]");
-        await checkQuote(b,1,0);
+        await checkQuote(b,1,[],beforeNavB);
+        const beforeUpdate=await mark();
         await click("#bill button");
         await edit("Beta Road New Gate");
         await click("#update-saved");
-        if (!await evaluate(`!addressProbe.writes.length && $("confirmation").open &&
+        await checkWritesSince(beforeUpdate,[]);
+        if (!await evaluate(`$("confirmation").open &&
             ["New Gate","Knock twice","Fixture well"].every(s=>$("confirm-info").textContent.includes(s))`))
             throw Error("Saved edit requires informed confirmation before PUT");
         await click("#confirm");
-        await checkQuote(b,2,1);
+        await checkQuote(b,2,[["PUT","/v1/addresses/"+b]],beforeUpdate);
+        const beforeOnce=await mark();
         await click("#bill button");
         await edit("Once Lane");
         await click("#use-once");
         await step("quoted");
-        const once=await evaluate("addressProbe.writes.at(-1)");
-        if (!once || [a,b].includes(once) || !await evaluate('(async()=> (await api("/v1/addresses")).addresses.length===2)()'))
-            throw Error("One-off destination changed the saved book");
-        await checkQuote(once,1,2);
-        console.log("PASS P2-02: Cart, Shop, Orders, Back quote A without writes; explicit B, save retry, update and use-once");
+        const onceDelta=await evaluate(`addressProbe.writes.slice(${beforeOnce})`);
+        const once=onceDelta.length===1 ? onceDelta[0][2] : null;
+        if (!once || onceDelta[0][0]!=="PUT" || onceDelta[0][1]!=="/v1/addresses/"+once ||
+                [a,b].includes(once) || !await evaluate('(async()=> (await api("/v1/addresses")).addresses.length===2)()'))
+            throw Error("One-off destination changed the saved book or issued unexpected writes");
+        await checkQuote(once,1,[["PUT","/v1/addresses/"+once]],beforeOnce);
+        console.log("PASS P2-02: GET/Request/PUT wrapper check; Cart, Shop, Orders, Back quote A without writes; explicit B, save retry, update and use-once");
     }
     async function rejectedCheckout(recovering) {
         await evaluate(`window.beforeDenial=JSON.stringify([key,quote.quoteId,quote.cartVersion,cart?.cartId,sessionStorage.getItem(pendingKey)]);

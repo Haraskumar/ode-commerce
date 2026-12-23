@@ -32,6 +32,20 @@ def invite(login):
 
 
 class WorkforceFoundationTests(unittest.TestCase):
+    def test_smoke_device_crosses_confirmation_boundary(self):
+        from .workforce_smoke import SmokeDevice
+
+        auth = pyotp.TOTP(pyotp.random_base32())
+        device = SmokeDevice(auth)
+        start = timezone.now().replace(second=29, microsecond=999000)
+        arrival = start+timedelta(milliseconds=5)
+        with patch("m1.workforce_smoke.timezone.now",side_effect=[start,arrival]):
+            confirmation, login = device.next_code(), device.next_code()
+        # The old previous-window confirmation was now two steps behind.
+        self.assertTrue(auth.verify(confirmation,for_time=arrival,valid_window=1))
+        self.assertEqual(device.last,auth.timecode(arrival))
+        self.assertTrue(auth.verify(login,for_time=arrival,valid_window=0))
+
     def test_assignment_seen_role_transitions(self):
         from psycopg import errors, sql
         from .db_grants import runtime_grants

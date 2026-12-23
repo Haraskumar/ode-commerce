@@ -31,6 +31,12 @@ def live(request):
 
 
 def dependencies():
+    if getattr(settings, "ODE_PRIVATE", False):
+        from .private import check_site
+        check_site()
+        if not settings.WORKFORCE_WEB:
+            raise ValueError("customer authentication disabled")
+        return
     if settings.ODE_BROWSER_DEMO:
         if not identity.local_enabled():
             raise ValueError("customer authentication disabled")

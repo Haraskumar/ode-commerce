@@ -47,6 +47,11 @@ def populate():
                 enrol(login,invitation)
     manage("hold-factor","lost-rider")
     manage("revoke","former-rider",role="rider",scope=site)
+    from . import intake
+    instant += timedelta(seconds=30)
+    # The eleventh owner action belongs to the next throttle window.
+    with override_settings(ODE_OWNER_SITE=site), patch("m1.workforce.timezone.now",return_value=instant):
+        intake.owner(("restore-owner",password,auth.at(instant)), ["pause","0","recovery_check"])
     with fixture_db() as db:
         db.execute("UPDATE workforce_account SET invite_until=now()-interval '1 hour' WHERE login='expired'")
         db.execute("""UPDATE principal SET enabled=false WHERE id=(

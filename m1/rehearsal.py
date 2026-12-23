@@ -36,7 +36,7 @@ ROLES = ("ode_checkout", "ode_operator", "ode_provision")
 
 
 def clean_env():
-    return {k:v for k,v in os.environ.items() if not k.upper().startswith(("ODE_", "PG", "DJANGO_"))}
+    return {k:v for k,v in os.environ.items() if not k.upper().startswith(("ODE_", "PG", "DJANGO_", "PRIVATE_", "BACKUP_", "RECOVERY_", "DATABASE_URL"))}
 
 
 def ports():
@@ -149,7 +149,7 @@ class Shift:
             check_database(db.cursor(), self.instance, self.site, config["USER"])
         local_owner.configure_provision(self.site, config, self.derive("console"), self.derive("factor"))
 
-    def worker(self, role, folder, sender=None):
+    def worker(self, role, folder, sender=None, *, module="m1.rehearsal_wsgi", extra=None):
         customer = role == "ode_checkout"
         env = clean_env() | {
             "ODE_M1_ROLE": role, "ODE_M1_PORT": str(self.port), "ODE_M1_PASSWORD": self.derive(role),
@@ -170,7 +170,8 @@ class Shift:
             startup.lpAttributeList = {"handle_list":[handle]}
             env["ODE_SHIFT_PIPE"] = str(handle)
         try:
-            return subprocess.Popen([sys.executable, "-m", "m1.rehearsal_wsgi", str(folder)],
+            env.update(extra or {})
+            return subprocess.Popen([sys.executable, "-m", module, str(folder)],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                     env=env, startupinfo=startup)
         finally:
@@ -207,10 +208,10 @@ class Shift:
             yield workers, folder/"demo.pem"
 
 
-def check_database(cur, instance, site, role):
+def check_database(cur, instance, site, role, *, database=DB):
     cur.execute("""SELECT current_database(),current_user,instance,site_id,rolsuper,rolcreaterole,rolcreatedb
         FROM ode_shift.marker JOIN pg_roles ON rolname=current_user""")
-    if cur.fetchall() != [(DB,role,instance,site,False,False,False)]:
+    if cur.fetchall() != [(database,role,instance,site,False,False,False)]:
         raise ValueError("wrong database or role")
     cur.execute("SELECT name FROM django_migrations WHERE app='m1' ORDER BY name LIMIT 256")
     if [row[0] for row in cur.fetchall()] != migrations():
@@ -271,13 +272,17 @@ def supervise(shift):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init","console","start"))
+    parser.add_argument("action", choices=("init","console","start","stack"))
     parser.add_argument("id", type=UUID, help="site UUID for init, rehearsal UUID otherwise")
     args = parser.parse_args()
     if not sys.stdin.isatty() or any(k.upper().startswith(("PG","ODE_","DJANGO_")) for k in os.environ):
         raise SystemExit("Use a private, clean terminal")
     warnings.simplefilter("error", GetPassWarning)
-    shift = Shift(uuid4() if args.action=="init" else args.id, getpass("External rehearsal key (64 hex): "))
+    factory = Shift
+    if args.action == "stack":
+        from .stack import ProxyShift
+        factory = ProxyShift
+    shift = factory(uuid4() if args.action=="init" else args.id, getpass("External rehearsal key (64 hex): "))
     if args.action=="init":
         shift.create(args.id)
         print("Rehearsal ID:", shift.instance)
